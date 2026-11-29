@@ -84,6 +84,9 @@ describe("TDD - Modèle métier Sondage (sans DB)", () => {
                 nom_repondant: null,
                 date_reponse: new Date("2026-11-25T10:05:00Z"),
                 sondage: sondageOuvert,
+                estAnonyme(): boolean {
+                    return sondageOuvert.est_anonyme;
+                }
             },
         };
 
@@ -107,6 +110,9 @@ describe("TDD - Modèle métier Sondage (sans DB)", () => {
                 nom_repondant: null,
                 date_reponse: new Date("2026-11-25T10:05:00Z"),
                 sondage: sondageOuvert,
+                estAnonyme(): boolean {
+                    return sondageOuvert.est_anonyme;
+                }
             },
         };
 

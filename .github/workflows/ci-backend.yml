@@ -1,4 +1,4 @@
-name: CI Backend;
+name: CI Backend
 
 on:
   push:
@@ -15,26 +15,30 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest;
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository;
+      - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"
 
       - name: Install dependencies
         working-directory: backend
-        run: npm install
+        run: npm ci
+
+      - name: Run tests
+        working-directory: backend
+        env:
+          NODE_ENV: test
+        run: npm test --if-present
 
       - name: TypeScript build
         working-directory: backend
         run: npm run build
-
-      - name: Run backend tests
-        working-directory: backend
-        run: npm test --if-present
 
       - name: Build Docker image
         run: docker build -t m1inrc1-backend:ci ./backend
