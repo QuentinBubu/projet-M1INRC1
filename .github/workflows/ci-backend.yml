@@ -1,44 +1,96 @@
-name: CI Backend
+name: CI - Backend
 
 on:
   push:
-    paths:
-      - "backend/**"
-      - ".github/workflows/ci-backend.yml"
+    branches: [main, dev]
   pull_request:
-    paths:
-      - "backend/**"
-      - ".github/workflows/ci-backend.yml"
+    branches: [main, dev]
 
 permissions:
   contents: read
 
 jobs:
   build-and-test:
+    name: Backend - build and test
     runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sondage_test
+          POSTGRES_USER: sondage
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U sondage -d sondage_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    defaults:
+      run:
+        working-directory: backend
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/checkout@v7
         with:
-          node-version: "lts/*"
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
 
       - name: Install dependencies
-        working-directory: backend
         run: npm ci
 
       - name: Run tests
-        working-directory: backend
         env:
-          NODE_ENV: test
-        run: npm test --if-present
+          TEST_DATABASE_URL: postgresql://sondage:test@127.0.0.1:${{ job.services.db.ports['5432'] }}/sondage_test
+        run: npm test
 
-      - name: TypeScript build
-        working-directory: backend
+      - name: Build application
         run: npm run build
 
-      - name: Build Docker image
-        run: docker build -t m1inrc1-backend:ci ./backend
+      - name: Verify the Docker build on pull requests
+        if: github.event_name == 'pull_request'
+        run: docker build -t m1inrc1-backend:ci .
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set image tags
+        id: image
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/m1inrc1-backend"
+          {
+            echo 'tags<<EOF'
+            echo "${image}:v1.0-${GITHUB_SHA:0:12}"
+            if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+              echo "${image}:latest"
+            fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: ${{ steps.image.outputs.tags }}

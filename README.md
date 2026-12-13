@@ -1,117 +1,171 @@
-# 📊 Application de Sondage — Projet DevOps (M1)
+# Sondages en ligne
 
-Application web permettant de créer des sondages, de recueillir des votes et de consulter les résultats en temps réel, déployée selon une démarche **DevOps complète** (virtualisation, administration système, conteneurisation Docker et pipeline CI/CD).
+Projet DevOps de Master 1 Informatique, Université de Corse. Équipe de quatre personnes. Soutenance le jeudi 17 décembre 2026.
 
-- **Cours :** DevOps — Mise en production et Intégration continue (Université de Corse)
-- **Date de rendu :** 17 décembre 2026
-- **Équipe :** 4 membres
+L’application permet de créer des sondages à choix unique, de recueillir des votes anonymes ou nominatifs et de consulter les résultats par question. Vue 3 et Vite fournissent l’interface, Express et TypeScript exposent l’API, et PostgreSQL 16 stocke les données. Nginx sert le frontend dans Compose et transmet `/api/…` au backend en retirant le préfixe `/api`.
 
----
-
-## 🏗️ Architecture Technique
+## Pipeline CI/CD
 
 ```text
-[Développeurs] ──(git push)──> [GitHub Repository]
-                                      │
-                        ┌─────────────┴─────────────┐
-                        ▼                           ▼
-                 [CI Workflows]              [CD Workflow]
-             (Tests Front & Back)          (Déploiement SSH)
-                                                    │
-                                                    ▼
-                                     ┌─────────────────────────────┐
-                                     │   VM Linux (Debian/Ubuntu)  │
-                                     │  ┌───────────────────────┐  │
-                                     │  │   Nginx Reverse Proxy │  │
-                                     │  └─────┬───────────┬─────┘  │
-                                     │        │ /         │ /api   │
-                                     │        ▼           ▼        │
-                                     │  ┌──────────┐ ┌──────────┐  │
-                                     │  │ Frontend │ │ Backend  │  │
-                                     │  │ (Vue.js) │ │  (TS)    │  │
-                                     │  └──────────┘ └────┬─────┘  │
-                                     │                    ▼        │
-                                     │              ┌──────────┐   │
-                                     │              │   BDD    │   │
-                                     │              └──────────┘   │
-                                     └─────────────────────────────┘
+Push ou PR vers dev/main
+        |
+        +-- CI - Backend  : npm ci -> npm test (PostgreSQL 16) -> npm run build
+        |
+        +-- CI - Frontend : npm ci -> npm run build
+                    |
+          Docker build sur les deux CI
+                    |
+          Push sur dev/main -> GHCR : v1.0-<SHA sur 12 caractères>
+                    |                 + latest sur main
+                    |
+          workflow_run sur main -> les deux CI ont réussi pour ce SHA ?
+                                    |                            |
+                                    non                         oui
+                                    |                            |
+                                aucun appel           POST des deux hooks avec ref=<SHA>
+                                                                 |
+                                                                 v
+                                                        Render backend + frontend
 ```
 
-### Stack & Outils
-- **Frontend :** Vue.js 3, TypeScript, Vite
-- **Backend :** Node.js, TypeScript
-- **Base de données :** SQL (initialisation via `backend/sql/init.sql`)
-- **Reverse Proxy :** Nginx
-- **Conteneurisation :** Docker & Docker Compose (`dev` et `prod`)
-- **Virtualisation & Admin Sys :** VM Linux (Debian/Ubuntu), SSH, UFW, Fail2ban, Cron, Systemd
-- **CI/CD :** GitHub Actions (`ci-backend.yml`, `ci-frontend.yml`, `cd-deploy.yml`)
+Les PR compilent aussi les images Docker. Les pushes sur `dev` et `main` publient les images `ghcr.io/quentinbubu/m1inrc1-backend` et `ghcr.io/quentinbubu/m1inrc1-frontend`. Après un push sur `main`, le CD vérifie les deux exécutions associées au SHA ainsi que la tête actuelle de `main`. Les statuts GitHub `Render / backend` et `Render / frontend` indiquent que les demandes ont été acceptées. L’état **Live** de chaque service se vérifie dans Render. [Événement workflow_run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
 
----
+Travail d’équipe recommandé pour le projet. Branche de fonctionnalité → PR vers `dev` → PR de `dev` vers `main`. Les contrôles à rendre obligatoires dans les règles GitHub sont `Backend - build and test` et `Frontend - build`. En cas de redéploiement du même SHA, les statuts Render permettent d’éviter les doublons et de reprendre le second appel si le premier a déjà été accepté.
 
-## 🚀 Lancer le projet en local
+## Lancement local
 
-### 1. Prérequis
-- Docker et Docker Compose installés
-- Git
+Prérequis. Git, Docker et Docker Compose. Les commandes ci-dessous utilisent Bash.
 
-### 2. Configuration des variables d'environnement
-Copier les fichiers d'exemple et renseigner les valeurs nécessaires :
 ```bash
 cp .env.example .env
-cp backend/.env.example backend/.env
-```
-
-### 3. Démarrage (Développement)
-```bash
 docker compose up -d --build
+docker compose ps
+curl -f http://localhost:8080/api/ready
 ```
-L'application est accessible via Nginx sur `http://localhost` (API sur `http://localhost/api`).
 
-### 4. Démarrage (Production)
+Ouvrir http://localhost:8080. Les conteneurs utilisent PostgreSQL sur le réseau Compose. Depuis l’hôte, PostgreSQL est accessible sur `127.0.0.1:5432` et le backend sur `127.0.0.1:3000`. Les ports hôte peuvent être changés dans `.env`.
+
+La base de développement PostgreSQL 16 utilise le volume `pgdata_dev16`. Si une ancienne stack de développement utilisait `pgdata_dev`, exporter ses données depuis son instance d’origine puis les importer dans PostgreSQL 16 si elles sont nécessaires. PostgreSQL exécute `backend/sql/init.sql` lors de la première initialisation d’un volume vide.
+
+Pour lancer les tests depuis le dossier `backend`, utiliser Node.js 24 et `npm ci`, puis `npm test` et `npm run build`. Avec la stack locale démarrée et les identifiants de `.env.example`, la commande suivante active aussi le test d’intégration de l’API dans un schéma temporaire.
+
 ```bash
-docker compose -f docker-compose.prod.yml up -d --build
+cd backend
+TEST_DATABASE_URL=postgresql://sondage_user:sondage_pass@127.0.0.1:5432/sondage_db npm test
 ```
 
----
+## Production sur Render
 
-## 👥 Répartition des rôles (Équipe de 4)
+Les deux hooks correspondent à des **services reliés au dépôt GitHub** et à la branche `main`. Pour chaque service, régler **Auto-Deploy** sur **Off** dans Render pour que GitHub Actions contrôle le déclenchement. Les secrets `RENDER_BACKEND_DEPLOY_HOOK` et `RENDER_FRONTEND_DEPLOY_HOOK` doivent contenir les URL complètes. [Déploiements Render](https://render.com/docs/deploys) · [Deploy hooks Render](https://render.com/docs/deploy-hooks)
 
-| Rôle | Responsabilités principales |
-| :--- | :--- |
-| **Membre 1 — Backend & BDD** | Modélisation SQL, routes API REST (création de sondages, vote, résultats), tests unitaires et d'intégration. |
-| **Membre 2 — Frontend** | Développement des vues Vue.js (liste des sondages, formulaire de création, interface de vote, affichage des résultats) et connexion à l'API. |
-| **Membre 3 — Docker & CI/CD** | Configuration des `Dockerfile`, `docker-compose.prod.yml`, reverse proxy Nginx, et automatisation des pipelines GitHub Actions (CI + CD via SSH). |
-| **Membre 4 — VM, Admin Sys & Monitoring** | Provisionnement de la VM Linux, sécurisation (utilisateurs, clés SSH, UFW, Fail2ban), scripts Bash de sauvegarde + Cron, service Systemd et suivi serveur. |
+| Service | Réglages |
+| --- | --- |
+| Backend | Dossier racine `backend`, Dockerfile du dossier, `DATABASE_URL` vers PostgreSQL, `CORS_ORIGIN` égal à l’origine HTTPS du frontend, contrôle de santé `/ready`. |
+| Frontend | Dossier racine `frontend`, Dockerfile du dossier, `PORT=80` pour Nginx et `VITE_API_URL` égal à l’URL HTTPS du backend, par exemple `https://sondages-backend.onrender.com`. Render transmet cette variable au build Docker. |
+| PostgreSQL | Initialiser une base vide avec `backend/sql/init.sql` avant la première mise en service. Les services Render communiquent avec leur base via `DATABASE_URL`. |
 
----
+Depuis un poste autorisé à joindre la base Render, avec son URL de connexion dans `DATABASE_URL`, initialiser le schéma.
 
-## ✅ Feuille de route & Reste à faire
+```bash
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f backend/sql/init.sql
+```
 
-### 1. Développement Applicatif (Code & Tests)
-- [x] Initialisation du dépôt, des modèles (`Sondage`, `Reponse`) et de la route `/health`
-- [ ] Implémenter les routes API complètes (CRUD sondages + soumission de votes)
-- [ ] Développer les composants et pages Vue.js dans `frontend/src/`
-- [ ] Compléter et valider les tests automatisés backend et frontend
+Sur Render, le navigateur appelle directement le backend configuré par `VITE_API_URL`. Dans Compose, `VITE_API_URL=/api` utilise le proxy Nginx. Les images GHCR sont les livrables versionnés utilisés sur la VM. Render reconstruit les services Git à partir du SHA reçu. [Docker sur Render](https://render.com/docs/docker#environment-variable-translation)
 
-### 2. Conteneurisation & Environnements (Docker)
-- [x] Création des `Dockerfile` (frontend & backend) et du `docker-compose.yml` de dev
-- [ ] Compléter `docker-compose.prod.yml` (redémarrage automatique, réseaux, volumes persistants)
-- [ ] Documenter toutes les variables dans `.env.example`
-- [ ] Finaliser le routage Nginx (`nginx/default.conf`) entre `/` et `/api`
+## Production Compose sur la VM
 
-### 3. Virtualisation & Administration Système
-- [ ] Déployer une VM serveur sous Debian/Ubuntu et réaliser un **snapshot** de référence
-- [ ] Mettre à jour le système (`apt update && apt upgrade`) et installer Docker
-- [ ] Créer un utilisateur dédié au déploiement (droits `sudo` + groupe `docker`)
-- [ ] Configurer l'authentification SSH par clé publique
-- [ ] Sécuriser le serveur : pare-feu **UFW** (ports 22, 80, 443) et **Fail2ban**
+Copier `.env.example` dans `.env`, définir un mot de passe PostgreSQL propre à la VM et renseigner `IMAGE_TAG` avec le tag d’une version validée de `main`, au format `v1.0-<12 caractères du SHA>`. Si les packages GHCR sont privés, connecter la VM à `ghcr.io` avec un compte autorisé à lire ces packages. Lors d’une reprise d’une installation existante, conserver les identifiants de sa base et le même projet Compose pour retrouver son volume.
 
-### 4. Automatisation & Sauvegardes
-- [ ] Écrire un script Bash (`backup.sh`) pour sauvegarder la base de données et les fichiers critiques (`rsync` / dump SQL)
-- [ ] Planifier les sauvegardes périodiques via **Cron** (`crontab -e`)
-- [ ] *(Optionnel)* Créer une unité **Systemd** pour garantir le lancement de la stack au démarrage de la VM
+```bash
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d --wait
+docker compose -f docker-compose.prod.yml ps
+curl -f http://localhost/api/ready
+```
 
-### 5. Pipeline CI/CD & Supervision (Monitor)
-- [x] Workflows CI (`ci-backend.yml`, `ci-frontend.yml`)
-- [ ] Configurer les secrets GitHub (`VM_HOST`, `VM_USER`, `VM_SSH_KEY`) et finaliser `cd-deploy.yml` pour le déploiement automatique sur `main`
-- [ ] Vérifier la supervision système (`htop`, `df -h`, `free -m`, `ss -tulnp`, `docker stats`) pour la recette finale
+Le frontend expose le port `NGINX_PORT`, 80 par défaut. Le backend et la base communiquent sur le réseau privé Docker. L’utilisateur `deploy`, SSH, UFW et Fail2ban sont gérés sur la VM. Pendant la démo, présenter `docker stats --no-stream`, `df -h`, `ss -tuln` et `htop`.
+
+## API REST
+
+Les chemins ci-dessous sont publics derrière Nginx. Pour joindre directement Express, utiliser la même route sans `/api`. Les requêtes d’écriture utilisent `Content-Type: application/json`.
+
+| Méthode et chemin | Réponse |
+| --- | --- |
+| `GET /api/health` | `200` et `{"status":"ok"}`. Vérifie que le processus HTTP répond. |
+| `GET /api/ready` | `200` si PostgreSQL répond, `503` sinon. |
+| `GET /api/sondages` | `200`, liste des sondages, les plus récents d’abord. |
+| `POST /api/sondages` | `201`, sondage créé avec ses questions et les identifiants des propositions. |
+| `GET /api/sondages/:id` | `200`, détail du sondage avec ses questions et les propositions. |
+| `POST /api/sondages/:id/reponses` | `201`, identifiant de la réponse enregistrée. |
+| `GET /api/sondages/:id/resultats` | `200`, total de réponses, total de votes par question, nombre et pourcentage par proposition. |
+
+Exemple de création.
+
+```json
+{
+  "nom": "Choix de la démo",
+  "createur": "Alice",
+  "est_anonyme": true,
+  "questions": [
+    { "question": "Quel outil présenter ?", "propositions": ["Docker", "GitHub Actions"] }
+  ]
+}
+```
+
+Le titre et le nom du créateur sont limités à 50 caractères. Un sondage contient de 1 à 20 questions obligatoires avec un choix unique parmi 2 à 10 propositions distinctes. Les nouveaux sondages ouvrent immédiatement et restent ouverts. Le champ `est_anonyme` vaut `true` par défaut. Pour voter, reprendre les identifiants renvoyés dans le détail du sondage. Pour un sondage nominatif, ajouter `"nom_repondant": "Alice"` au corps.
+
+```json
+{
+  "reponses": [{ "id_question": 1, "id_proposition": 2 }]
+}
+```
+
+Les résultats calculent les pourcentages par question à partir des votes exprimés pour cette question, avec une décimale et 0 % quand aucun vote n’a été exprimé. L’API renvoie `{"erreur":"…"}` et un code `400` pour des entrées invalides, `404` pour un sondage absent et `409` lorsque le sondage ne permet pas de voter.
+
+## Sauvegarde et restauration sur la VM
+
+Le script `/usr/local/bin/backup-sondage.sh` produit un dump SQL compressé, le copie avec `rsync` et conserve sept jours de sauvegardes. Dans le compte qui exécute la sauvegarde, `crontab -l` permet de vérifier la planification à 03 h 00 (`0 3 * * *`). Pour créer un dump manuel depuis le dossier Compose de production.
+
+```bash
+set -o pipefail
+umask 077
+docker compose -f docker-compose.prod.yml exec -T db sh -c \
+  'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl' \
+  | gzip > "sondages-$(date +%F-%H%M%S).sql.gz"
+```
+
+Restaurer d’abord le fichier choisi dans une base vide de vérification. La création de la base doit réussir pour lancer l’import.
+
+```bash
+set -o pipefail
+archive=./sondages-AAAA-MM-JJ-HHMMSS.sql.gz
+gzip -t "$archive" &&
+docker compose -f docker-compose.prod.yml exec -T db sh -c \
+  'createdb -U "$POSTGRES_USER" sondage_restore' &&
+gzip -dc "$archive" | docker compose -f docker-compose.prod.yml exec -T db sh -c \
+  'psql -X -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d sondage_restore'
+```
+
+Vérifier le nombre de sondages et de réponses dans `sondage_restore`. Pour basculer le backend Compose vers cette base après validation, mettre le frontend et le backend à l’arrêt, modifier `DB_NAME` dans `.env`, puis relancer la stack. Le volume conserve aussi la base d’origine. Pour Render, utiliser les sauvegardes de l’instance PostgreSQL associée au service.
+
+## Retour arrière
+
+- **Git.** Si le dernier commit de `main` est un commit simple, `git revert HEAD && git push` crée et publie le correctif. Sur une branche protégée, pousser le revert sur une branche dédiée et ouvrir une PR. Pour un commit de fusion, utiliser le bouton **Revert** de la PR ou `git revert -m 1 <SHA-du-merge>`. Après les deux CI, le pipeline déploie le nouveau SHA.
+- **Render.** Dans l’historique de déploiement des deux services, sélectionner le dernier déploiement sain du même commit et choisir **Rollback**. Vérifier les deux services et leur parcours utilisateur. [Rollbacks Render](https://render.com/docs/rollbacks)
+- **VM et GHCR.** Renseigner dans `.env` le tag `IMAGE_TAG=v1.0-…` commun aux deux images de la dernière version saine. Relancer `docker compose -f docker-compose.prod.yml pull backend frontend` puis `docker compose -f docker-compose.prod.yml up -d --wait`. Vérifier `/api/ready`, les résultats d’un sondage et les images avec `docker compose -f docker-compose.prod.yml images`.
+
+## Soutenance du 17 décembre
+
+| Durée | Intervenant | Démonstration |
+| --- | --- | --- |
+| 6 min | Membre 1 | Architecture, schéma SQL et tests du backend. |
+| 5 min | Membre 2 | Créer un sondage, voter, afficher les résultats. |
+| 12 min | Membre 3 | Déclencher l’échec, montrer le contrôle du CD, corriger, suivre les images GHCR et les demandes Render. |
+| 7 min | Membre 4 | Supervision de la VM, Cron, restauration de vérification et rollback par tag. |
+| 10 min | Équipe | Questions du jury. |
+
+Dans `backend/src/tests/sondage.test.ts`, prendre le premier test **« 1. Vérifie qu’un sondage est ouvert à une date donnée »**. Remplacer `assert.equal(estOuvert, true)` par `assert.equal(estOuvert, false)`. Le jeu de données fixe l’heure du vote à 10 h entre l’ouverture à 9 h et la clôture à 17 h. Le test échoue à chaque exécution.
+
+1. Pour montrer le contrôle de fusion, pousser ce changement sur une branche de démo et ouvrir une PR vers `dev` ou `main`. Montrer le test rouge et le contrôle de fusion si les règles sont actives.
+2. Pour démontrer le blocage **du CD**, préparer une version saine déjà déployée sur des services Render de démonstration. Répéter l’essai sur le `main` du dépôt de démonstration configuré pour accepter le push d’essai. Montrer `CI - Frontend` verte, `CI - Backend` rouge et l’absence de nouvelle demande dans l’historique Render pour ce SHA.
+3. Rétablir `true`, publier la correction, puis montrer les deux CI vertes, les deux images versionnées, les statuts Render et, une fois les services en ligne, le sondage de démo.
