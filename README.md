@@ -61,7 +61,7 @@ Pour les services reliés à Git, sélectionner la branche `main` et régler **A
 | Service | Réglages |
 | --- | --- |
 | Backend | Dossier racine `backend`, Dockerfile du dossier, `DATABASE_URL` vers PostgreSQL, `CORS_ORIGIN` égal à l’origine HTTPS du frontend, contrôle de santé `/ready`. |
-| Frontend | Dossier racine `frontend`, Dockerfile du dossier, `PORT=80` pour Nginx et `VITE_API_URL` égal à l’URL HTTPS du backend, par exemple `https://sondages-backend.onrender.com`. Render transmet cette variable au build Docker. |
+| Frontend | Dossier racine `frontend`, Dockerfile du dossier, `PORT=80` pour Nginx et variable d’environnement `BACKEND_URL=https://m1inrc1-backend-latest.onrender.com` avec l’origine HTTPS du backend. Si `VITE_API_URL` est définie, utiliser `/api`. |
 | PostgreSQL | Initialiser une base vide avec `backend/sql/init.sql` avant la première mise en service. Les services Render communiquent avec leur base via `DATABASE_URL`. |
 
 Depuis un poste autorisé à joindre la base Render, avec son URL de connexion dans `DATABASE_URL`, initialiser le schéma.
@@ -70,7 +70,7 @@ Depuis un poste autorisé à joindre la base Render, avec son URL de connexion d
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f backend/sql/init.sql
 ```
 
-Sur Render, le navigateur appelle directement le backend configuré par `VITE_API_URL`. Dans Compose, `VITE_API_URL=/api` utilise le proxy Nginx. Les images GHCR sont les livrables versionnés utilisés sur la VM. Pour un service basé sur une image, Render récupère le tag ou le digest configuré dans le service. [Docker sur Render](https://render.com/docs/docker#environment-variable-translation) · [Deploy hooks Render](https://render.com/docs/deploy-hooks#deploying-from-an-image-registry)
+Le navigateur appelle `/api/…` sur l’origine du frontend. Au démarrage, l’image Nginx génère la configuration du proxy à partir de `BACKEND_URL`, qui vaut `http://backend:3000` par défaut dans Compose. Pour un service Render basé sur une image, utiliser une image frontend qui contient ce template et renseigner l’origine HTTPS du backend dans `BACKEND_URL`. [Image officielle Nginx](https://hub.docker.com/_/nginx) · [Docker sur Render](https://render.com/docs/docker)
 
 ## Production Compose sur la VM
 
@@ -153,6 +153,8 @@ Vérifier le nombre de sondages et de réponses dans `sondage_restore`. Pour bas
 - **Git.** Si le dernier commit de `main` est un commit simple, `git revert HEAD && git push` crée et publie le correctif. Sur une branche protégée, pousser le revert sur une branche dédiée et ouvrir une PR. Pour un commit de fusion, utiliser le bouton **Revert** de la PR ou `git revert -m 1 <SHA-du-merge>`. Après les deux CI, le pipeline appelle les hooks Render.
 - **Render.** Dans l’historique de déploiement des deux services, sélectionner le dernier déploiement sain du même commit et choisir **Rollback**. Vérifier les deux services et leur parcours utilisateur. [Rollbacks Render](https://render.com/docs/rollbacks)
 - **VM et GHCR.** Renseigner dans `.env` le tag `IMAGE_TAG=v1.0-…` commun aux deux images de la dernière version saine. Relancer `docker compose -f docker-compose.prod.yml pull backend frontend` puis `docker compose -f docker-compose.prod.yml up -d --wait`. Vérifier `/api/ready`, les résultats d’un sondage et les images avec `docker compose -f docker-compose.prod.yml images`.
+
+Pour revenir à une image frontend antérieure au template Nginx, reprendre le `docker-compose.prod.yml` et le fichier `nginx/default.conf` du commit correspondant au tag, avec le même nom de projet Compose pour retrouver la base.
 
 ## Soutenance du 17 décembre
 
