@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { after, before, describe, it } from "node:test";
@@ -26,7 +25,7 @@ describe("API sondages avec PostgreSQL", { skip: !testUrl && "TEST_DATABASE_URL 
 
     const db = await import("../config/db.js");
     pool = db.pool;
-    await pool.query(await readFile(new URL("../../sql/init.sql", import.meta.url), "utf8"));
+    await Promise.all([db.initializeDatabase(), db.initializeDatabase()]);
 
     const { createApp } = await import("../app.js");
     server = await new Promise<Server>((resolve, reject) => {
