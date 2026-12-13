@@ -22,7 +22,7 @@ Push ou PR vers dev/main
                                     |                            |
                                     non                         oui
                                     |                            |
-                                aucun appel           POST des deux hooks avec ref=<SHA>
+                                aucun appel           POST des deux hooks Render
                                                                  |
                                                                  v
                                                         Render backend + frontend
@@ -56,7 +56,7 @@ TEST_DATABASE_URL=postgresql://sondage_user:sondage_pass@127.0.0.1:5432/sondage_
 
 ## Production sur Render
 
-Les deux hooks correspondent à des **services reliés au dépôt GitHub** et à la branche `main`. Pour chaque service, régler **Auto-Deploy** sur **Off** dans Render pour que GitHub Actions contrôle le déclenchement. Les secrets `RENDER_BACKEND_DEPLOY_HOOK` et `RENDER_FRONTEND_DEPLOY_HOOK` doivent contenir les URL complètes. [Déploiements Render](https://render.com/docs/deploys) · [Deploy hooks Render](https://render.com/docs/deploy-hooks)
+Pour les services reliés à Git, sélectionner la branche `main` et régler **Auto-Deploy** sur **Off** dans Render pour que GitHub Actions contrôle le déclenchement. Les secrets `RENDER_BACKEND_DEPLOY_HOOK` et `RENDER_FRONTEND_DEPLOY_HOOK` doivent contenir les URL complètes. Chaque hook déploie la source configurée dans Render. [Déploiements Render](https://render.com/docs/deploys) · [Deploy hooks Render](https://render.com/docs/deploy-hooks)
 
 | Service | Réglages |
 | --- | --- |
@@ -70,7 +70,7 @@ Depuis un poste autorisé à joindre la base Render, avec son URL de connexion d
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f backend/sql/init.sql
 ```
 
-Sur Render, le navigateur appelle directement le backend configuré par `VITE_API_URL`. Dans Compose, `VITE_API_URL=/api` utilise le proxy Nginx. Les images GHCR sont les livrables versionnés utilisés sur la VM. Render reconstruit les services Git à partir du SHA reçu. [Docker sur Render](https://render.com/docs/docker#environment-variable-translation)
+Sur Render, le navigateur appelle directement le backend configuré par `VITE_API_URL`. Dans Compose, `VITE_API_URL=/api` utilise le proxy Nginx. Les images GHCR sont les livrables versionnés utilisés sur la VM. Pour un service basé sur une image, Render récupère le tag ou le digest configuré dans le service. [Docker sur Render](https://render.com/docs/docker#environment-variable-translation) · [Deploy hooks Render](https://render.com/docs/deploy-hooks#deploying-from-an-image-registry)
 
 ## Production Compose sur la VM
 
@@ -150,7 +150,7 @@ Vérifier le nombre de sondages et de réponses dans `sondage_restore`. Pour bas
 
 ## Retour arrière
 
-- **Git.** Si le dernier commit de `main` est un commit simple, `git revert HEAD && git push` crée et publie le correctif. Sur une branche protégée, pousser le revert sur une branche dédiée et ouvrir une PR. Pour un commit de fusion, utiliser le bouton **Revert** de la PR ou `git revert -m 1 <SHA-du-merge>`. Après les deux CI, le pipeline déploie le nouveau SHA.
+- **Git.** Si le dernier commit de `main` est un commit simple, `git revert HEAD && git push` crée et publie le correctif. Sur une branche protégée, pousser le revert sur une branche dédiée et ouvrir une PR. Pour un commit de fusion, utiliser le bouton **Revert** de la PR ou `git revert -m 1 <SHA-du-merge>`. Après les deux CI, le pipeline appelle les hooks Render.
 - **Render.** Dans l’historique de déploiement des deux services, sélectionner le dernier déploiement sain du même commit et choisir **Rollback**. Vérifier les deux services et leur parcours utilisateur. [Rollbacks Render](https://render.com/docs/rollbacks)
 - **VM et GHCR.** Renseigner dans `.env` le tag `IMAGE_TAG=v1.0-…` commun aux deux images de la dernière version saine. Relancer `docker compose -f docker-compose.prod.yml pull backend frontend` puis `docker compose -f docker-compose.prod.yml up -d --wait`. Vérifier `/api/ready`, les résultats d’un sondage et les images avec `docker compose -f docker-compose.prod.yml images`.
 
