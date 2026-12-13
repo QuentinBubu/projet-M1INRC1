@@ -4,12 +4,12 @@ on:
   push:
     branches:
       - main
-  workflow_dispatch: {}
-
-env:
-  REGISTRY: ghcr.io
-  BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/m1inrc1-backend
-  FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/m1inrc1-frontend
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Tag d'image à déployer (par défaut le SHA du commit courant)"
+        required: false
+        type: string
 
 jobs:
   build-and-push:
@@ -22,10 +22,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Normalize owner to lowercase
-        id: owner
+      - name: Prepare lowercase owner and image tags
+        id: meta
         shell: bash
-        run: echo "value=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+        run: |
+          OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          TAG="${{ inputs.image_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_SHA}"
+          fi
+          echo "owner=$OWNER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "backend_repo=ghcr.io/${OWNER}/m1inrc1-backend" >> "$GITHUB_OUTPUT"
+          echo "frontend_repo=ghcr.io/${OWNER}/m1inrc1-frontend" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -40,8 +49,8 @@ jobs:
           context: ./backend
           push: true
           tags: |
-            ghcr.io/${{ steps.owner.outputs.value }}/m1inrc1-backend:latest
-            ghcr.io/${{ steps.owner.outputs.value }}/m1inrc1-backend:${{ github.sha }}
+            ${{ steps.meta.outputs.backend_repo }}:latest
+            ${{ steps.meta.outputs.backend_repo }}:${{ steps.meta.outputs.tag }}
 
       - name: Build and push frontend image
         uses: docker/build-push-action@v6
@@ -49,13 +58,28 @@ jobs:
           context: ./frontend
           push: true
           tags: |
-            ghcr.io/${{ steps.owner.outputs.value }}/m1inrc1-frontend:latest
-            ghcr.io/${{ steps.owner.outputs.value }}/m1inrc1-frontend:${{ github.sha }}
-      - name: Trigger Render deploys
+            ${{ steps.meta.outputs.frontend_repo }}:latest
+            ${{ steps.meta.outputs.frontend_repo }}:${{ steps.meta.outputs.tag }}
+
+      - name: Print versioned artifacts summary
+        run: |
+          echo "Images poussées :"
+          echo " - ${{ steps.meta.outputs.backend_repo }}:${{ steps.meta.outputs.tag }}"
+          echo " - ${{ steps.meta.outputs.frontend_repo }}:${{ steps.meta.outputs.tag }}"
+
+  trigger-render:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger Render backend deploy
         run: |
           if [ -n "${{ secrets.RENDER_BACKEND_DEPLOY_HOOK }}" ]; then
             curl -fsS -X POST "${{ secrets.RENDER_BACKEND_DEPLOY_HOOK }}"
           fi
+
+      - name: Trigger Render frontend deploy
+        run: |
           if [ -n "${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK }}" ]; then
             curl -fsS -X POST "${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK }}"
           fi

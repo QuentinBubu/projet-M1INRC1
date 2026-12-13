@@ -25,6 +25,8 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "lts/*"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
 
       - name: Install dependencies
         working-directory: backend
@@ -40,5 +42,5 @@ jobs:
         working-directory: backend
         run: npm run build
 
-      - name: Build Docker image
+      - name: Build Docker image (validation)
         run: docker build -t m1inrc1-backend:ci ./backend
