@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import pg from "pg";
 import "dotenv/config";
 
@@ -14,6 +15,15 @@ pool.on("error", (error) => {
 export async function checkDatabaseConnection(): Promise<boolean> {
   await pool.query("SELECT 1");
   return true;
+}
+
+export async function initializeDatabase(): Promise<void> {
+  const sql = await readFile(new URL("../../sql/init.sql", import.meta.url), "utf8");
+  await transaction(async (client) => {
+    // Serialize schema creation when multiple backend instances start together.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('m1inrc1:init.sql'))");
+    await client.query(sql);
+  });
 }
 
 export async function transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {

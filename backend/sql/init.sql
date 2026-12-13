@@ -1,4 +1,4 @@
-CREATE TABLE sondages(
+CREATE TABLE IF NOT EXISTS sondages(
    id SERIAL,
    nom VARCHAR(50) NOT NULL,
    date_ouverture TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -10,12 +10,12 @@ CREATE TABLE sondages(
    UNIQUE(url)
 );
 
-CREATE TABLE question_type(
+CREATE TABLE IF NOT EXISTS question_type(
    type VARCHAR(50),
    PRIMARY KEY(type)
 );
 
-CREATE TABLE reponses(
+CREATE TABLE IF NOT EXISTS reponses(
    id SERIAL,
    nom_repondant VARCHAR(50),
    date_ TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -24,7 +24,7 @@ CREATE TABLE reponses(
    FOREIGN KEY(id_1) REFERENCES sondages(id)
 );
 
-CREATE TABLE questions(
+CREATE TABLE IF NOT EXISTS questions(
    id SERIAL,
    question TEXT NOT NULL,
    est_requis BOOLEAN NOT NULL DEFAULT TRUE,
@@ -37,7 +37,7 @@ CREATE TABLE questions(
    FOREIGN KEY(id_sondage) REFERENCES sondages(id)
 );
 
-CREATE TABLE propositions(
+CREATE TABLE IF NOT EXISTS propositions(
    id SERIAL,
    text TEXT,
    id_question INTEGER NOT NULL,
@@ -45,7 +45,7 @@ CREATE TABLE propositions(
    FOREIGN KEY(id_question) REFERENCES questions(id)
 );
 
-CREATE TABLE valeurs_reponses(
+CREATE TABLE IF NOT EXISTS valeurs_reponses(
    id SERIAL,
    text TEXT,
    chiffre INTEGER,

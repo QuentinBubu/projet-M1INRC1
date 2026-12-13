@@ -62,13 +62,7 @@ Pour les services reliés à Git, sélectionner la branche `main` et régler **A
 | --- | --- |
 | Backend | Dossier racine `backend`, Dockerfile du dossier, `DATABASE_URL` vers PostgreSQL, `CORS_ORIGIN` égal à l’origine HTTPS du frontend, contrôle de santé `/ready`. |
 | Frontend | Dossier racine `frontend`, Dockerfile du dossier, `PORT=80` pour Nginx et variable d’environnement `BACKEND_URL=https://m1inrc1-backend-latest.onrender.com` avec l’origine HTTPS du backend. Si `VITE_API_URL` est définie, utiliser `/api`. |
-| PostgreSQL | Initialiser une base vide avec `backend/sql/init.sql` avant la première mise en service. Les services Render communiquent avec leur base via `DATABASE_URL`. |
-
-Depuis un poste autorisé à joindre la base Render, avec son URL de connexion dans `DATABASE_URL`, initialiser le schéma.
-
-```bash
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f backend/sql/init.sql
-```
+| PostgreSQL | Le backend exécute automatiquement `backend/sql/init.sql` via `DATABASE_URL` avant d’écouter sur le port HTTP. Le rôle PostgreSQL doit pouvoir créer les tables dans le schéma utilisé. |
 
 Le navigateur appelle `/api/…` sur l’origine du frontend. Au démarrage, l’image Nginx génère la configuration du proxy à partir de `BACKEND_URL`, qui vaut `http://backend:3000` par défaut dans Compose. Pour un service Render basé sur une image, utiliser une image frontend qui contient ce template et renseigner l’origine HTTPS du backend dans `BACKEND_URL`. [Image officielle Nginx](https://hub.docker.com/_/nginx) · [Docker sur Render](https://render.com/docs/docker)
 
