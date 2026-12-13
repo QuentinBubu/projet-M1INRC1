@@ -48,7 +48,7 @@ jobs:
 
           echo 'ready=true' >> "$GITHUB_OUTPUT"
 
-      - name: Trigger Render for the validated commit
+      - name: Trigger Render after both CI runs pass
         if: steps.gate.outputs.ready == 'true'
         shell: bash
         env:
@@ -76,14 +76,16 @@ jobs:
             fi
 
             hook_var="RENDER_${service^^}_DEPLOY_HOOK"
-            # curl failures can contain the secret URL, so log an explicit error instead.
-            if ! curl -f -s -X POST --max-time 30 --output /dev/null \
-              --url-query "ref=$DEPLOY_SHA" "${!hook_var}"; then
-              echo "::error::Render rejected the deploy request for $service."
+            # Keep the response body and curl diagnostics out of the workflow log.
+            curl_exit=0
+            http_status=$(curl -q -fs -X POST --max-time 30 --output /dev/null \
+              -w "%{http_code}" -- "${!hook_var}" 2>/dev/null) || curl_exit=$?
+            if (( curl_exit != 0 )) || [[ ! "$http_status" =~ ^2[0-9]{2}$ ]]; then
+              echo "::error::Render deploy request failed for $service (HTTP ${http_status:-000}, curl exit $curl_exit)."
               exit 1
             fi
 
             gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$DEPLOY_SHA" \
               -f state=success -f context="$context" -f description="Render accepted the deploy request" > /dev/null
-            echo "$service: deploy requested for $DEPLOY_SHA."
+            echo "$service: Render accepted the deploy request after CI for $DEPLOY_SHA."
           done
