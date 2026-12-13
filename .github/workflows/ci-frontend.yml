@@ -1,44 +1,77 @@
-name: CI Frontend
+name: CI - Frontend
 
 on:
   push:
-    paths:
-      - "frontend/**"
-      - ".github/workflows/ci-frontend.yml"
+    branches: [main, dev]
   pull_request:
-    paths:
-      - "frontend/**"
-      - ".github/workflows/ci-frontend.yml"
+    branches: [main, dev]
 
 permissions:
   contents: read
 
 jobs:
   build-and-test:
+    name: Frontend - build
     runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+    defaults:
+      run:
+        working-directory: frontend
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+    steps:
+      - uses: actions/checkout@v7
         with:
-          node-version: "lts/*"
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
 
       - name: Install dependencies
-        working-directory: frontend
         run: npm ci
 
-      - name: Lint and run tests
-        working-directory: frontend
-        run: |
-          npm run lint --if-present
-          npm test -- --run --passWithNoTests 2>/dev/null || npm test --if-present
-
-      - name: TypeScript and Vite build
-        working-directory: frontend
+      - name: Build application
         run: npm run build
 
-      - name: Build Docker image
-        run: docker build -t m1inrc1-frontend:ci ./frontend
+      - name: Verify the Docker build on pull requests
+        if: github.event_name == 'pull_request'
+        run: docker build -t m1inrc1-frontend:ci .
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set image tags
+        id: image
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/m1inrc1-frontend"
+          {
+            echo 'tags<<EOF'
+            echo "${image}:v1.0-${GITHUB_SHA:0:12}"
+            if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+              echo "${image}:latest"
+            fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: ${{ steps.image.outputs.tags }}

@@ -1,61 +1,89 @@
 name: CD Deploy
 
 on:
-  push:
-    branches:
-      - main
-  workflow_dispatch: {}
+  workflow_run:
+    workflows: ["CI - Backend", "CI - Frontend"]
+    types: [completed]
+    branches: [main]
 
-env:
-  REGISTRY: ghcr.io
-  BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/m1inrc1-backend
-  FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/m1inrc1-frontend
+permissions:
+  actions: read
+  contents: read
+  statuses: write
 
 jobs:
-  build-and-push:
+  deploy:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+    concurrency:
+      group: render-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Normalize owner to lowercase
-        id: owner
+      - name: Verify both CI runs for the current main commit
+        id: gate
         shell: bash
-        run: echo "value=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push backend image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./backend
-          push: true
-          tags: |
-            ghcr.io/${{ steps.owner.outputs.value }}/m1inrc1-backend:latest
-            ghcr.io/${{ steps.owner.outputs.value }}/m1inrc1-backend:${{ github.sha }}
-
-      - name: Build and push frontend image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./frontend
-          push: true
-          tags: |
-            ghcr.io/${{ steps.owner.outputs.value }}/m1inrc1-frontend:latest
-            ghcr.io/${{ steps.owner.outputs.value }}/m1inrc1-frontend:${{ github.sha }}
-      - name: Trigger Render deploys
         run: |
-          if [ -n "${{ secrets.RENDER_BACKEND_DEPLOY_HOOK }}" ]; then
-            curl -fsS -X POST "${{ secrets.RENDER_BACKEND_DEPLOY_HOOK }}"
+          set -euo pipefail
+
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main_sha" != "$DEPLOY_SHA" ]]; then
+            echo "main has advanced. Skip $DEPLOY_SHA."
+            exit 0
           fi
-          if [ -n "${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK }}" ]; then
-            curl -fsS -X POST "${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK }}"
-          fi
+
+          for workflow in ci-backend.yml ci-frontend.yml; do
+            conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f branch=main -f event=push -f head_sha="$DEPLOY_SHA" -F per_page=1 \
+              --jq '.workflow_runs[0] | if .status == "completed" then .conclusion else "pending" end')
+            echo "$workflow: $conclusion"
+            if [[ "$conclusion" != "success" ]]; then
+              exit 0
+            fi
+          done
+
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+      - name: Trigger Render for the validated commit
+        if: steps.gate.outputs.ready == 'true'
+        shell: bash
+        env:
+          RENDER_BACKEND_DEPLOY_HOOK: ${{ secrets.RENDER_BACKEND_DEPLOY_HOOK }}
+          RENDER_FRONTEND_DEPLOY_HOOK: ${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+
+          : "${RENDER_BACKEND_DEPLOY_HOOK:?Missing backend deploy hook}"
+          : "${RENDER_FRONTEND_DEPLOY_HOOK:?Missing frontend deploy hook}"
+
+          for service in backend frontend; do
+            main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [[ "$main_sha" != "$DEPLOY_SHA" ]]; then
+              echo "main has advanced. Skip $DEPLOY_SHA."
+              exit 0
+            fi
+
+            context="Render / $service"
+            sent=$(gh api --paginate "repos/$GITHUB_REPOSITORY/statuses/$DEPLOY_SHA" \
+              --jq "map(select(.context == \"$context\" and .state == \"success\")) | length")
+            if [[ "$sent" =~ [1-9] ]]; then
+              echo "$service: request already accepted."
+              continue
+            fi
+
+            hook_var="RENDER_${service^^}_DEPLOY_HOOK"
+            # curl failures can contain the secret URL, so log an explicit error instead.
+            if ! curl -f -s -X POST --max-time 30 --output /dev/null \
+              --url-query "ref=$DEPLOY_SHA" "${!hook_var}"; then
+              echo "::error::Render rejected the deploy request for $service."
+              exit 1
+            fi
+
+            gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$DEPLOY_SHA" \
+              -f state=success -f context="$context" -f description="Render accepted the deploy request" > /dev/null
+            echo "$service: deploy requested for $DEPLOY_SHA."
+          done
