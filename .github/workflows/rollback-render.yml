@@ -2,6 +2,7 @@ name: Rollback Render
 run-name: Rollback Render to ${{ inputs.version }}
 
 on:
+  # Déclenchement manuel uniquement depuis l'interface GitHub Actions ou l'API
   workflow_dispatch:
     inputs:
       version:
@@ -16,13 +17,18 @@ permissions:
 
 jobs:
   rollback:
+
+    # Sécurise l'exécution pour qu'elle ne tourne que sur la référence de la branche main
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+
+    # Sérialise les opérations sur Render pour éviter deux rollbacks/déploiements simultanés
     concurrency:
       group: render-production
       queue: max
 
     steps:
+      # Etape 1 : Vérifie le format du tag, retrouve le commit complet et contrôle que les deux CI ont réussi sur main
       - name: Verify the selected release passed both CI runs on main
         shell: bash
         env:
@@ -31,12 +37,16 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Impose le format exact v1.0-<12 caractères hexadécimaux> (SHA court généré par la CI)
           if [[ ! "$IMAGE_TAG" =~ ^v1\.0-[0-9a-f]{12}$ ]]; then
             echo '::error::Use a version tag in the format v1.0-<12-character SHA>.'
             exit 1
           fi
 
+          # Résout le SHA complet du commit à partir du préfixe de 12 caractères issu du tag
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/${IMAGE_TAG#v1.0-}" --jq .sha)
+
+          # Vérifie que "CI - Backend" et "CI - Frontend" ont chacun un run "push" réussi sur main pour ce commit
           for workflow in ci-backend.yml ci-frontend.yml; do
             conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
               -f branch=main -f event=push -f head_sha="$sha" -F per_page=1 \
@@ -54,6 +64,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Etape 3 : Récupère le digest immuable (sha256:...) de chaque image publiée sur GHCR
       - name: Resolve both published image digests
         id: images
         shell: bash
@@ -63,16 +74,24 @@ jobs:
           set -euo pipefail
 
           for service in backend frontend; do
+            
+            # Met le nom en minuscules comme exigé par ghcr.io
             image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/m1inrc1-$service"
+            
+            # Interroge le manifeste distant sans télécharger toute l'image
             digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$IMAGE_TAG")
+
             if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "::error::Could not resolve the digest for $image:$IMAGE_TAG."
               exit 1
             fi
+
+            # Exporte la référence complète image@sha256:... pour l'étape suivante
             echo "$service=$image@$digest" >> "$GITHUB_OUTPUT"
             echo "$service: $image@$digest"
           done
 
+      # Etape 4 : Appelle les Deploy Hooks Render en passant l'image épinglée par digest (imgURL)
       - name: Redeploy both images on Render
         shell: bash
         env:
@@ -83,15 +102,16 @@ jobs:
         run: |
           set -euo pipefail
 
-          : "${RENDER_BACKEND_DEPLOY_HOOK:?Missing backend deploy hook}"
-          : "${RENDER_FRONTEND_DEPLOY_HOOK:?Missing frontend deploy hook}"
-
           for service in backend frontend; do
             image_var="${service^^}_IMAGE"
             hook_var="RENDER_${service^^}_DEPLOY_HOOK"
             curl_exit=0
+
+            # Envoie la requête POST avec imgURL=<image>@sha256:... sans exposer le corps de réponse ou les détails curl
             http_status=$(curl -q -fs -X POST --max-time 30 --output /dev/null \
               -w "%{http_code}" --url-query "imgURL=${!image_var}" -- "${!hook_var}" 2>/dev/null) || curl_exit=$?
+
+            # Echoue si curl échoue ou si Render ne renvoie pas un code HTTP 2xx
             if (( curl_exit != 0 )) || [[ ! "$http_status" =~ ^2[0-9]{2}$ ]]; then
               echo "::error::Render rollback request failed for $service (HTTP ${http_status:-000}, curl exit $curl_exit)."
               exit 1
