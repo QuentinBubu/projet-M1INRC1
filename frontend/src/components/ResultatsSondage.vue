@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import type { Sondage } from '../types'
+import { computed, ref } from 'vue'
+import type { Resultats, Sondage } from '../types'
 
-const props = defineProps<{ sondage: Sondage }>()
+const props = defineProps<{ sondage: Sondage; donnees: Resultats; attente: boolean }>()
 const emit = defineEmits<{ retour: [] }>()
-const total = computed(() => props.sondage.options.reduce((sum, o) => sum + o.votes, 0))
-const lignes = computed(() => props.sondage.options.map((o, i) => ({ ...o, index: i, nom: o.texte || 'Option ' + (i+1), pourcentage: total.value ? o.votes / total.value * 100 : 0 })))
+const index = ref(0)
+const question = computed(() => props.donnees.questions[index.value])
+const total = computed(() => question.value?.total_votes ?? 0)
+const lignes = computed(() => (question.value?.propositions ?? []).map((o, i) => ({
+  ...o, index: o.id, nom: o.texte || 'Option ' + (i + 1),
+})))
 const classement = computed(() => [...lignes.value].sort((a,b) => b.votes - a.votes))
 const premier = computed(() => classement.value[0])
 const second = computed(() => classement.value[1])
@@ -16,35 +20,38 @@ const formatPourcentage = (n: number) => new Intl.NumberFormat('fr-FR', {maximum
 <template>
   <main class="page resultats">
     <div class="fil">LES SONDAGES / RÉSULTATS</div>
-    <div class="intro"><div><h1>Les résultats du sondage</h1><p>Découvrez comment les avis se répartissent.</p></div><span v-if="sondage.exemple" class="badge-resultat">Données d'exemple</span></div>
+    <div class="intro"><div><h1>Les résultats du sondage</h1><p>Découvrez comment les avis se répartissent.</p></div><span class="badge-resultat">{{ donnees.statut === 'termine' ? 'Terminé' : 'En cours' }}</span></div>
+    <label v-if="donnees.questions.length > 1" class="selecteur">Question à analyser
+      <select v-model="index">
+        <option v-for="(q, i) in donnees.questions" :key="q.id" :value="i">{{ i + 1 }} · {{ q.question }}</option>
+      </select>
+    </label>
     <div class="indicateurs">
-      <section class="panneau indicateur"><p>Réponses recueillies</p><strong>{{ total }}</strong><small>Une réponse par participant</small></section>
+      <section class="panneau indicateur"><p>Réponses recueillies</p><strong>{{ donnees.total_reponses }}</strong><small>Pour l’ensemble du sondage</small></section>
       <section class="panneau indicateur"><p>Options proposées</p><strong>{{ lignes.length }}</strong><small>Question à choix unique</small></section>
       <section class="panneau indicateur"><p>{{ egalite && total ? 'Pour les options en tête' : 'Pour l’option en tête' }}</p><strong class="violet">{{ formatPourcentage(premier?.pourcentage ?? 0) }}</strong><small>{{ total && premier ? premier.votes + ' votes par option en tête' : 'Aucun vote pour le moment' }}</small></section>
     </div>
     <div class="colonnes">
       <section class="panneau repartition">
-        <h2>Répartition des votes</h2><p class="aide">{{ total }} réponses · choix unique</p><hr />
+        <h2>{{ question?.question }}</h2><p class="aide">{{ total }} réponses · choix unique</p><hr />
         <div v-for="ligne in lignes" :key="ligne.index" class="ligne-resultat">
           <div class="ligne-titre"><strong>{{ ligne.nom }}</strong><span v-if="total && ligne.votes === premier?.votes" class="badge-resultat">En tête</span><strong class="pourcentage" :class="{ violet: total && ligne.votes === premier?.votes }">{{ formatPourcentage(ligne.pourcentage) }}</strong></div>
-          <img v-if="sondage.format === 'image' && ligne.media" :src="ligne.media" :alt="ligne.nom" />
-          <video v-if="sondage.format === 'video' && ligne.media" :src="ligne.media" controls />
           <div class="barre" role="meter" :aria-label="ligne.nom" :aria-valuenow="ligne.pourcentage" aria-valuemin="0" aria-valuemax="100"><div class="remplissage" :class="{ leader: total && ligne.votes === premier?.votes }" :style="{ width: ligne.pourcentage + '%' }"></div></div>
           <p class="aide">{{ ligne.votes }} {{ ligne.votes === 1 ? 'vote' : 'votes' }}</p>
         </div>
         <hr /><div class="total"><strong>Total des votes</strong><strong>{{ total }} · {{ total ? '100 %' : '0 %' }}</strong></div>
-        <p class="aide note">Les pourcentages sont calculés sur l’ensemble des réponses.</p>
+        <p class="aide note">Les pourcentages sont calculés sur les votes de cette question.</p>
       </section>
       <aside class="panneau resume">
-        <h2>Le sondage en bref</h2><div class="badges"><span class="badge-resultat">{{ sondage.visibilite === 'public' ? 'Public' : 'Privé' }}</span><span class="badge-resultat">{{ { texte: 'Texte', image: 'Image', video: 'Vidéo' }[sondage.format] }}</span></div>
-        <h2 class="titre-question">{{ sondage.titre }}</h2><template v-if="sondage.description"><p class="aide">Description :</p><p class="aide description">{{ sondage.description }}</p></template>
+        <h2>Le sondage en bref</h2><div class="badges"><span class="badge-resultat">{{ sondage.est_anonyme ? 'Anonyme' : 'Avec un nom' }}</span><span class="badge-resultat">{{ donnees.questions.length }} question(s)</span></div>
+        <h2 class="titre-question">{{ sondage.nom }}</h2><p class="aide">Par {{ sondage.createur }}</p>
         <hr /><h3>Ce qui se dégage</h3>
         <div class="analyse">
           <template v-if="!total"><strong>Aucune réponse pour l’instant</strong><p>Les résultats apparaîtront après le premier vote.</p></template>
           <template v-else-if="egalite"><strong>Égalité en tête</strong><p>Plusieurs options ont obtenu le même nombre de votes.</p></template>
           <template v-else-if="premier"><strong>{{ premier.nom }} arrive en tête</strong><p v-if="second">{{ premier.votes - second.votes }} votes d’écart avec {{ second.nom }}, soit {{ formatPourcentage(premier.pourcentage - second.pourcentage).replace(' %', '') }} points de pourcentage.</p></template>
         </div>
-        <p class="aide note">{{ sondage.exemple ? 'Résultats de démonstration et votes de cette session.' : 'Votes enregistrés durant cette session.' }}</p>
+        <p class="aide note">{{ donnees.total_votes }} votes sur l’ensemble des questions.</p>
         <button class="retour" @click="emit('retour')">Retour aux sondages</button>
       </aside>
     </div>
@@ -53,6 +60,9 @@ const formatPourcentage = (n: number) => new Intl.NumberFormat('fr-FR', {maximum
 </template>
 
 <style scoped>
+.selecteur { display: grid; gap: 8px; margin-bottom: 20px; }
+select { width: 100%; min-width: 0; padding: 14px; border: 1px solid var(--bordure); border-radius: 9px; font: inherit; background: white; }
+.repartition h2 { white-space: pre-line; }
 .resultats {
   max-width: 1136px;
 }

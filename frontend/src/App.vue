@@ -1,100 +1,154 @@
 <script setup lang="ts">
-import { computed, ref, onUnmounted } from 'vue'
+import { ref } from 'vue'
 import CreationSondage from './components/CreationSondage.vue'
 import ParticipationSondage from './components/ParticipationSondage.vue'
-
 import ResultatsSondage from './components/ResultatsSondage.vue'
-import type { Brouillon, Sondage } from './types'
+import { api } from './api'
+import type { Brouillon, Resultats, Sondage, Utilisateur, Vote } from './types'
 
-const page = ref<'sondages' | 'creation' | 'resultats'>('sondages')
-const sondageResultat = ref<Sondage | null>(null)
-const votes = ref<Record<number, number>>({})
+const page = ref<'liste' | 'creation' | 'compte' | 'resultats'>('liste')
+const compte = ref<Utilisateur | null>(null)
+const identifiants = ref({ nom_utilisateur: '', mot_de_passe: '' })
+const inscription = ref(false)
+const connexionRequise = ref(false)
+const sondages = ref<Sondage[]>([])
 
-function exemple(id: number, titre: string, description: string, labels: string[], chiffres: number[]): Sondage {
-  return { id, titre, description, format: 'texte', visibilite: 'public', exemple: true, options: labels.map((texte, i) => ({ texte, media: null, votes: chiffres[i] ?? 0 })) }
+const bilan = ref<{ sondage: Sondage; donnees: Resultats }>()
+const attente = ref(false)
+const erreur = ref('')
+const message = ref('')
+
+async function executer(action: () => Promise<void>) {
+  if (attente.value) return
+  attente.value = true
+  erreur.value = ''
+  message.value = ''
+  try {
+    await action()
+    window.scrollTo(0, 0)
+  } catch (e) {
+    erreur.value = e instanceof Error ? e.message : 'Une erreur est survenue.'
+    window.scrollTo(0, 0)
+  } finally {
+    attente.value = false
+  }
 }
 
-const sondages = ref<Sondage[]>([
-  exemple(1, 'Quel est votre format de cours préféré ?', 'Partagez votre préférence pour les cours à l’université.', ['En présentiel', 'À distance'], [72,48]),
-  exemple(2, 'Quel sport préférez-vous ?', 'Choisissez votre activité favorite.', ['Musculation', 'Badminton', 'Randonnée', 'Football'], [24,18,31,27]),
-  exemple(3, 'Quel langage de programmation utilisez-vous le plus ?', 'Votez pour votre langage préféré.', ['JavaScript', 'Python', 'Java', 'PHP'], [38,42,15,5]),
-  exemple(4, 'Quelle destination aimeriez-vous découvrir ?', 'Choisissez votre prochain voyage idéal.', ['Japon', 'Italie', 'Canada'], [60,25,15]),
-  exemple(5, 'Quel moment est idéal pour étudier ?', 'Quand êtes-vous le plus productif ?', ['Le matin', 'L’après-midi', 'Le soir'], [12,8,20]),
-  exemple(6, 'Quel type de jeu préférez-vous ?', 'Faites votre choix parmi ces genres.', ['Aventure', 'Plateforme', 'Stratégie'], [45,30,25])
-])
+async function accueil() {
+  page.value = 'liste'
+  sondages.value = []
+  bilan.value = undefined
+  identifiants.value.mot_de_passe = ''
+  const [session, liste] = await Promise.all([
+    api<{ utilisateur: Utilisateur | null }>('/auth/me'),
+    api<Sondage[]>('/sondages'),
+  ])
+  compte.value = session.utilisateur
+  sondages.value = liste
+}
 
-const publics = computed(() => sondages.value.filter(s => s.visibilite === 'public'))
+function ouvrir(destination: 'creation' | 'compte') {
+  erreur.value = message.value = ''
+  if (page.value === 'creation' && !compte.value) {
+    connexionRequise.value = destination === 'compte'
+    return
+  }
+  connexionRequise.value = false
+  page.value = destination
+}
 
-let id = 6
+async function connecter() {
+  const session = await api<{ utilisateur: Utilisateur }>(
+    inscription.value ? '/auth/register' : '/auth/login', identifiants.value)
+  compte.value = session.utilisateur
+  identifiants.value.mot_de_passe = ''
+  connexionRequise.value = false
+  if (page.value === 'compte') await accueil()
+}
+
+async function deconnecter() {
+  await api('/auth/logout', {})
+  compte.value = null
+  await accueil()
+}
+
+async function resultats(s: Sondage) {
+  const donnees = await api<Resultats>('/sondages/' + s.id + '/resultats')
+  bilan.value = { sondage: s, donnees }
+  page.value = 'resultats'
+}
 
 function publier(brouillon: Brouillon) {
-  sondages.value.unshift({ ...brouillon, id: ++id, exemple: false, options: brouillon.options.map(o => ({ texte: o.texte, media: o.fichier ? URL.createObjectURL(o.fichier) : null, votes: 0 })) })
-  if (brouillon.visibilite === 'public') page.value = 'sondages'
+  if (!compte.value) {
+    connexionRequise.value = true
+    window.scrollTo(0, 0)
+    return
+  }
+  executer(async () => {
+    const cree = await api<Sondage>('/sondages', brouillon)
+    message.value = 'Sondage publié.'
+    sondages.value.unshift(cree)
+    page.value = 'liste'
+  })
 }
 
-function voirResultats(id: number) {
-  sondageResultat.value = sondages.value.find(s => s.id === id) ?? null
-  if (sondageResultat.value) { page.value = 'resultats'; window.scrollTo({ top: 0 }) }
+function enregistrer(s: Sondage, vote?: Vote) {
+  executer(async () => {
+    await api('/sondages/' + s.id + (vote ? '/reponses' : '/cloture'), vote ?? {})
+    message.value = vote ? 'Réponse enregistrée.' : 'Sondage clôturé.'
+    if (!vote) s.statut = 'termine'
+    page.value = 'liste'
+    await resultats(s)
+  })
 }
 
-function voter(id: number, option: number) {
-  const sondage = sondages.value.find(s => s.id === id)
-  if (!sondage || !sondage.options[option] || votes.value[id] !== undefined) return
-  sondage.options[option].votes++
-  votes.value[id] = option
-  voirResultats(id)
-}
-
-onUnmounted(() => sondages.value.forEach(s => s.options.forEach(o => { if (o.media) URL.revokeObjectURL(o.media) })))
-
+executer(accueil)
 </script>
 <template>
   <header class="navigation">
     <div class="marque"><span class="logo">S</span> sondo</div>
     <nav aria-label="Navigation principale">
-      <button :class="{ 'nav-active': page !== 'creation' }" :aria-current="page !== 'creation' ? 'page' : undefined" @click="page = 'sondages'">Les sondages</button>
-      <button :class="{ 'nav-active': page === 'creation' }" :aria-current="page === 'creation' ? 'page' : undefined" @click="page = 'creation'">Créer un sondage</button>
+      <button :disabled="attente" :class="{ 'nav-active': page === 'liste' || page === 'resultats' }" @click="executer(accueil)">Les sondages</button>
+      <button :disabled="attente" :class="{ 'nav-active': page === 'creation' }" @click="ouvrir('creation')">Créer un sondage</button>
+      <button v-if="compte" :disabled="attente" @click="executer(deconnecter)">{{ compte.nom_utilisateur }} · Déconnexion</button>
+      <button v-else :disabled="attente" @click="ouvrir('compte')">Connexion</button>
     </nav>
   </header>
-  <ParticipationSondage v-show="page === 'sondages'" :sondages="publics" :votes="votes" @voter="voter" @resultats="voirResultats" @creer="page = 'creation'" />
-  <ResultatsSondage v-if="page === 'resultats' && sondageResultat" :sondage="sondageResultat" @retour="page = 'sondages'" />
-  <CreationSondage v-if="page === 'creation'" @publier="publier" />
+  <div v-if="attente || erreur || message" class="page" aria-live="polite">
+    <p>{{ message }}</p>
+    <p v-if="attente">Chargement…</p>
+    <p v-if="erreur" role="alert">{{ erreur }}</p>
+  </div>
+  <main v-if="page === 'compte' || (page === 'creation' && connexionRequise)" class="page">
+    <form class="panneau compte" @submit.prevent="executer(connecter)">
+      <h1>{{ inscription ? 'Créer un compte' : 'Connexion' }}</h1>
+      <p v-if="page === 'creation'">Connectez-vous pour publier un sondage.</p>
+      <label>Nom d’utilisateur
+        <input v-model.trim="identifiants.nom_utilisateur" required autocomplete="username" pattern="[a-zA-Z0-9_]{3,32}" />
+      </label>
+      <small>3 à 32 lettres sans accent, chiffres ou caractères _</small>
+      <label>Mot de passe
+        <input v-model="identifiants.mot_de_passe" type="password" required :autocomplete="inscription ? 'new-password' : 'current-password'" />
+      </label>
+      <small v-if="inscription">12 à 128 caractères</small>
+      <button class="publier" :disabled="attente">{{ inscription ? 'Créer mon compte' : 'Me connecter' }}</button>
+      <button type="button" :disabled="attente" @click="inscription = !inscription; erreur = ''">
+        {{ inscription ? 'J’ai déjà un compte' : 'Créer un compte' }}
+      </button>
+      <button v-if="page === 'creation'" type="button" :disabled="attente" @click="ouvrir('creation')">Retour au brouillon</button>
+    </form>
+  </main>
+  <CreationSondage v-if="page === 'creation'" v-show="!connexionRequise" :connecte="!!compte" :attente="attente" @publier="publier" />
+  <ResultatsSondage v-else-if="page === 'resultats' && bilan" v-bind="bilan" :attente="attente" @retour="executer(accueil)" />
+  <ParticipationSondage v-else-if="page === 'liste'" :sondages="sondages"
+    :attente="attente" :erreur="erreur" @creer="ouvrir('creation')"
+    @resultats="s => executer(() => resultats(s))" @enregistrer="enregistrer" />
 </template>
 <style scoped>
-
-.navigation nav button {
-  border: 0;
-  border-radius: 0;
-  border-bottom: 3px solid transparent;
-  background: transparent;
-  padding: 0 8px;
-  color: var(--muted);
-}
-
-.navigation nav button.nav-active {
-  border-bottom-color: var(--violet);
-  color: var(--violet);
-}
-
-.profil {
-  display: grid;
-  place-items: center;
-  margin-left: auto;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--clair);
-  color: var(--violet);
-  flex-shrink: 0;
-}
-
-@media (max-width: 480px) {
-  .navigation nav {
-    order: 3;
-  }
-
-  .profil {
-    margin-left: auto;
-  }
-}
+.navigation nav { flex-wrap: wrap; gap: 12px; }
+.navigation nav button { border: 0; border-radius: 0; border-bottom: 3px solid transparent; padding: 0 8px; color: var(--muted); background: transparent; overflow-wrap: anywhere; }
+.navigation nav button.nav-active { color: var(--violet); border-bottom: 3px solid; }
+.compte { display: grid; gap: 14px; max-width: 460px; margin: auto; }
+.page { overflow-wrap: anywhere; }
+[role=alert] { color: #a32135; }
 </style>
