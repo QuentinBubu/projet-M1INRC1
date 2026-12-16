@@ -1,14 +1,41 @@
+CREATE TABLE IF NOT EXISTS utilisateurs(
+   id SERIAL PRIMARY KEY,
+   nom_utilisateur VARCHAR(32) NOT NULL,
+   password_hash TEXT NOT NULL,
+   date_creation TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS utilisateurs_nom_utilisateur_lower_idx
+   ON utilisateurs (LOWER(nom_utilisateur));
+
+CREATE TABLE IF NOT EXISTS sessions(
+   id SERIAL PRIMARY KEY,
+   id_utilisateur INTEGER NOT NULL REFERENCES utilisateurs(id) ON DELETE CASCADE,
+   token_hash CHAR(64) NOT NULL UNIQUE,
+   date_expiration TIMESTAMPTZ NOT NULL,
+   date_creation TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS sessions_date_expiration_idx ON sessions (date_expiration);
+
 CREATE TABLE IF NOT EXISTS sondages(
    id SERIAL,
    nom VARCHAR(50) NOT NULL,
    date_ouverture TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
    date_cloture TIMESTAMP,
+   duree_minutes INTEGER,
+   quota_reponses INTEGER CHECK (quota_reponses IS NULL OR quota_reponses > 0),
    url TEXT,
    createur VARCHAR(50) NOT NULL,
    est_anonyme BOOLEAN NOT NULL DEFAULT TRUE,
+   id_utilisateur INTEGER REFERENCES utilisateurs(id),
    PRIMARY KEY(id),
    UNIQUE(url)
 );
+
+ALTER TABLE sondages ADD COLUMN IF NOT EXISTS duree_minutes INTEGER;
+ALTER TABLE sondages ADD COLUMN IF NOT EXISTS quota_reponses INTEGER;
+ALTER TABLE sondages ADD COLUMN IF NOT EXISTS id_utilisateur INTEGER REFERENCES utilisateurs(id);
 
 CREATE TABLE IF NOT EXISTS question_type(
    type VARCHAR(50),
