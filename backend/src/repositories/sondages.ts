@@ -10,6 +10,9 @@ interface SondageLigne {
   est_anonyme: boolean;
   date_ouverture: Date;
   date_cloture: Date | null;
+  duree_minutes: number | null;
+  quota_reponses: number | null;
+  statut: "en_cours" | "termine";
   url: string | null;
 }
 
@@ -27,6 +30,9 @@ interface NouveauSondage {
   nom: string;
   createur: string;
   est_anonyme: boolean;
+  duree_minutes: number | null;
+  quota_reponses: number | null;
+  id_utilisateur: number;
   questions: { question: string; propositions: string[] }[];
 }
 
@@ -42,7 +48,11 @@ interface Question {
 const colonnesSondage = `
   id, nom, createur, est_anonyme, url,
   date_ouverture AT TIME ZONE 'UTC' AS date_ouverture,
-  date_cloture AT TIME ZONE 'UTC' AS date_cloture
+  date_cloture AT TIME ZONE 'UTC' AS date_cloture,
+  duree_minutes,
+  quota_reponses,
+  CASE WHEN date_cloture IS NULL OR date_cloture > CURRENT_TIMESTAMP
+       THEN 'en_cours' ELSE 'termine' END AS statut
 `;
 
 export async function listerSondages() {
@@ -52,9 +62,9 @@ export async function listerSondages() {
   return result.rows;
 }
 
-export async function chercherSondage(connexion: Connexion, id: number) {
+export async function chercherSondage(connexion: Connexion, id: number, verrouiller = false) {
   const result = await connexion.query<SondageLigne>(
-    `SELECT ${colonnesSondage} FROM sondages WHERE id = $1`, [id],
+    `SELECT ${colonnesSondage} FROM sondages WHERE id = $1${verrouiller ? " FOR UPDATE" : ""}`, [id],
   );
   return result.rows[0];
 }
@@ -83,9 +93,19 @@ export async function lireQuestions(connexion: Connexion, id: number) {
 
 export async function ajouterSondage(client: PoolClient, input: NouveauSondage) {
   const { rows: [sondage] } = await client.query<SondageLigne>(`
-    INSERT INTO sondages (nom, createur, est_anonyme) VALUES ($1, $2, $3)
+    INSERT INTO sondages (
+      nom, createur, est_anonyme, duree_minutes, quota_reponses, id_utilisateur, date_ouverture, date_cloture
+    )
+    VALUES (
+      $1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP,
+      CASE WHEN $4::integer IS NULL THEN NULL
+           ELSE CURRENT_TIMESTAMP + ($4::integer * INTERVAL '1 minute') END
+    )
     RETURNING ${colonnesSondage}
-  `, [input.nom, input.createur, input.est_anonyme]);
+  `, [
+    input.nom, input.createur, input.est_anonyme, input.duree_minutes,
+    input.quota_reponses, input.id_utilisateur,
+  ]);
   if (!sondage) {
     throw new Error("Échec de l’insertion du sondage.");
   }
@@ -111,16 +131,55 @@ export async function ajouterSondage(client: PoolClient, input: NouveauSondage) 
 }
 
 export async function ajouterReponse(
-  client: PoolClient, id: number, nom: string | null, date: Date, choix: Map<number, number>,
+  client: PoolClient,
+  id: number,
+  idUtilisateur: number | null,
+  nom: string | null,
+  date: Date,
+  choix: Map<number, number>,
+  autoriserModification: boolean,
 ) {
-  const { rows: [reponse] } = await client.query<{ id: number }>(`
-    INSERT INTO reponses (id_1, nom_repondant, date_)
-    VALUES ($1, $2, $3::timestamptz AT TIME ZONE 'UTC')
-    RETURNING id
-  `, [id, nom, date.toISOString()]);
-  if (!reponse) {
-    throw new Error("Échec de l’insertion de la réponse.");
+  if (idUtilisateur === null) {
+    const { rows: [reponse] } = await client.query<{ id: number }>(`
+      INSERT INTO reponses (id_1, id_utilisateur, nom_repondant, date_)
+      SELECT $1, NULL, $2, $3::timestamptz AT TIME ZONE 'UTC'
+      FROM sondages
+      WHERE id = $1
+        AND date_ouverture <= clock_timestamp()
+        AND (date_cloture IS NULL OR date_cloture > clock_timestamp())
+      RETURNING id
+    `, [id, nom, date.toISOString()]);
+    if (!reponse) return undefined;
+    await client.query(`
+      INSERT INTO valeurs_reponses (id_reponse, id_question, id_proposition)
+      SELECT $1, id_question, id_proposition
+      FROM unnest($2::integer[], $3::integer[]) AS choix(id_question, id_proposition)
+    `, [reponse.id, [...choix.keys()], [...choix.values()]]);
+    return reponse;
   }
+
+  const { rows: [reponse] } = await client.query<{ id: number }>(`
+    INSERT INTO reponses (id_1, id_utilisateur, nom_repondant, date_)
+    SELECT $1, $2, $3, $4::timestamptz AT TIME ZONE 'UTC'
+    FROM sondages
+    WHERE id = $1
+      AND (
+        $5::boolean
+        OR (
+          date_ouverture <= clock_timestamp()
+          AND (date_cloture IS NULL OR date_cloture > clock_timestamp())
+        )
+      )
+    ON CONFLICT (id_1, id_utilisateur) WHERE id_utilisateur IS NOT NULL
+    DO UPDATE SET
+      nom_repondant = EXCLUDED.nom_repondant,
+      date_ = EXCLUDED.date_
+    RETURNING id
+  `, [id, idUtilisateur, nom, date.toISOString(), autoriserModification]);
+  if (!reponse) {
+    return undefined;
+  }
+  await client.query("DELETE FROM valeurs_reponses WHERE id_reponse = $1", [reponse.id]);
   await client.query(`
     INSERT INTO valeurs_reponses (id_reponse, id_question, id_proposition)
     SELECT $1, id_question, id_proposition
@@ -139,6 +198,11 @@ interface ResultatQuestion {
 export async function lireResultats(id: number) {
   const { rows } = await pool.query<{
     total_reponses: number;
+    date_ouverture: Date;
+    date_cloture: Date | null;
+    duree_minutes: number | null;
+    quota_reponses: number | null;
+    statut: "en_cours" | "termine";
     id_question: number | null;
     question: string;
     id_proposition: number | null;
@@ -154,6 +218,12 @@ export async function lireResultats(id: number) {
       GROUP BY v.id_question, v.id_proposition
     )
     SELECT (SELECT COUNT(*)::integer FROM reponses_sondage) AS total_reponses,
+           s.date_ouverture AT TIME ZONE 'UTC' AS date_ouverture,
+           s.date_cloture AT TIME ZONE 'UTC' AS date_cloture,
+           s.duree_minutes,
+           s.quota_reponses,
+           CASE WHEN s.date_cloture IS NULL OR s.date_cloture > CURRENT_TIMESTAMP
+                THEN 'en_cours' ELSE 'termine' END AS statut,
            q.id AS id_question, q.question, p.id AS id_proposition, p.text AS texte,
            COALESCE(v.nombre, 0) AS votes
     FROM sondages s
@@ -190,5 +260,17 @@ export async function lireResultats(id: number) {
       }
     }
   }
-  return { id_sondage: id, total_reponses: premiere.total_reponses, questions: [...questions.values()] };
+  const questionsResultat = [...questions.values()];
+  return {
+    id_sondage: id,
+    total_reponses: premiere.total_reponses,
+    date_ouverture: premiere.date_ouverture,
+    date_cloture: premiere.date_cloture,
+    duree_minutes: premiere.duree_minutes,
+    quota_reponses: premiere.quota_reponses,
+    statut: premiere.statut,
+    nombre_questions: questionsResultat.length,
+    total_votes: questionsResultat.reduce((total, question) => total + question.total_votes, 0),
+    questions: questionsResultat,
+  };
 }

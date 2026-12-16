@@ -59,6 +59,22 @@ describe("TDD - Modèle métier Sondage (sans DB)", () => {
         assert.equal(estOuvert, false);
     });
 
+    it("considère le sondage terminé dès l’instant exact de clôture", () => {
+        const cloture = new Date("2026-11-25T17:00:00Z");
+        const termine = new Sondage(
+            2,
+            "Sondage terminé",
+            new Date("2026-11-25T09:00:00Z"),
+            new Date("2026-11-25T17:00:00Z"),
+            "",
+            "alice",
+            true,
+        );
+
+        assert.equal(sondageOuvert.estOuvert(cloture), false);
+        assert.equal(termine.statut, "termine");
+    });
+
     it("2. Vérifie l'anonymat : pas besoin de nom_repondant si est_anonyme est true", () => {
         const reponse: IReponse = new Reponse(
             1,

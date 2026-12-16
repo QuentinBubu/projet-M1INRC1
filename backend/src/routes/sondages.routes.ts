@@ -1,16 +1,12 @@
 import { Router } from "express";
 import { pool, transaction } from "../config/db.js";
+import { HttpError } from "../errors.js";
 import { Reponse } from "../models/Reponse.js";
 import { Sondage } from "../models/Sondage.js";
+import { exigerAuthentification } from "./auth.routes.js";
 import {
   ajouterReponse, ajouterSondage, chercherSondage, lireQuestions, lireResultats, listerSondages,
 } from "../repositories/sondages.js";
-
-export class HttpError extends Error {
-  constructor(public readonly status: number, message: string) {
-    super(message);
-  }
-}
 
 function objet(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -35,13 +31,35 @@ function identifiant(value: unknown): number {
   return id;
 }
 
+const dureeMaximaleMinutes = 365 * 24 * 60;
+
 function lireCreation(body: unknown) {
   const data = objet(body);
   const nom = texte(data.nom, "Le titre", 50);
-  const createur = texte(data.createur, "Le nom du créateur", 50);
   const est_anonyme = data.est_anonyme ?? true;
   if (typeof est_anonyme !== "boolean") {
     throw new HttpError(400, "est_anonyme doit être un booléen.");
+  }
+  const duree_minutes = data.duree_minutes ?? null;
+  if (duree_minutes !== null && (
+    typeof duree_minutes !== "number"
+    || !Number.isInteger(duree_minutes)
+    || duree_minutes < 1
+    || duree_minutes > dureeMaximaleMinutes
+  )) {
+    throw new HttpError(400, `duree_minutes doit être un entier entre 1 et ${dureeMaximaleMinutes}.`);
+  }
+  const quota_reponses = data.quota_reponses ?? null;
+  if (quota_reponses !== null && (
+    typeof quota_reponses !== "number"
+    || !Number.isInteger(quota_reponses)
+    || quota_reponses < 1
+    || quota_reponses > 2147483647
+  )) {
+    throw new HttpError(400, "quota_reponses doit être un entier positif.");
+  }
+  if (duree_minutes !== null && quota_reponses !== null) {
+    throw new HttpError(400, "Choisissez une durée ou un quota, pas les deux.");
   }
   if (!Array.isArray(data.questions) || data.questions.length < 1 || data.questions.length > 20) {
     throw new HttpError(400, "Un sondage doit contenir de 1 à 20 questions.");
@@ -58,7 +76,7 @@ function lireCreation(body: unknown) {
     }
     return { question, propositions };
   });
-  return { nom, createur, est_anonyme, questions };
+  return { nom, est_anonyme, duree_minutes, quota_reponses, questions };
 }
 
 const router = Router();
@@ -67,10 +85,18 @@ router.get("/", async (_req, res) => {
   res.json(await listerSondages());
 });
 
-router.post("/", async (req, res) => {
+router.post("/", exigerAuthentification, async (req, res) => {
+  const utilisateur = req.utilisateur;
+  if (!utilisateur) {
+    throw new HttpError(401, "Connectez-vous pour créer un sondage.");
+  }
   const input = lireCreation(req.body);
-  const sondage = await transaction((client) => ajouterSondage(client, input));
-  res.status(201).json(sondage);
+  const sondage = await transaction((client) => ajouterSondage(client, {
+    ...input,
+    createur: utilisateur.nom_utilisateur,
+    id_utilisateur: utilisateur.id,
+  }));
+  res.status(201).json({ ...sondage, peut_cloturer: true });
 });
 
 router.get("/:id", async (req, res) => {
@@ -79,10 +105,75 @@ router.get("/:id", async (req, res) => {
   if (!sondage) {
     throw new HttpError(404, "Sondage introuvable.");
   }
-  res.json({ ...sondage, questions: await lireQuestions(pool, id) });
+  const { rows } = await pool.query<{ id_utilisateur: number | null }>(
+    "SELECT id_utilisateur FROM sondages WHERE id = $1",
+    [id],
+  );
+  let mes_reponses: { id_question: number; id_proposition: number }[] = [];
+  let nom_repondant = "";
+  if (req.utilisateur) {
+    const vote = await pool.query<{
+      nom_repondant: string | null;
+      id_question: number | null;
+      id_proposition: number | null;
+    }>(`
+      SELECT r.nom_repondant, v.id_question, v.id_proposition
+      FROM reponses r
+      LEFT JOIN valeurs_reponses v ON v.id_reponse = r.id
+      WHERE r.id_1 = $1 AND r.id_utilisateur = $2
+      ORDER BY v.id_question
+    `, [id, req.utilisateur.id]);
+    nom_repondant = vote.rows[0]?.nom_repondant ?? "";
+    mes_reponses = vote.rows
+      .filter((ligne): ligne is typeof ligne & { id_question: number; id_proposition: number } =>
+        ligne.id_question !== null && ligne.id_proposition !== null)
+      .map((ligne) => ({ id_question: ligne.id_question, id_proposition: ligne.id_proposition }));
+  }
+  res.json({
+    ...sondage,
+    peut_cloturer: req.utilisateur !== undefined && rows[0]?.id_utilisateur === req.utilisateur.id,
+    questions: await lireQuestions(pool, id),
+    mes_reponses,
+    nom_repondant,
+  });
+});
+
+router.post("/:id/cloture", exigerAuthentification, async (req, res) => {
+  const utilisateur = req.utilisateur;
+  if (!utilisateur) {
+    throw new HttpError(401, "Connectez-vous pour clôturer un sondage.");
+  }
+  const id = identifiant(req.params.id);
+  await transaction(async (client) => {
+    const { rows } = await client.query<{ id_utilisateur: number | null }>(
+      "SELECT id_utilisateur FROM sondages WHERE id = $1 FOR UPDATE",
+      [id],
+    );
+    const sondage = rows[0];
+    if (!sondage) {
+      throw new HttpError(404, "Sondage introuvable.");
+    }
+    if (sondage.id_utilisateur !== utilisateur.id) {
+      throw new HttpError(403, "Seul le créateur du sondage peut le clôturer.");
+    }
+    await client.query(`
+      UPDATE sondages
+      SET date_cloture = CASE
+        WHEN date_cloture IS NULL OR date_cloture > clock_timestamp() THEN clock_timestamp()
+        ELSE date_cloture
+      END
+      WHERE id = $1
+    `, [id]);
+  });
+  const sondage = await chercherSondage(pool, id);
+  if (!sondage) {
+    throw new HttpError(404, "Sondage introuvable.");
+  }
+  res.json(sondage);
 });
 
 router.post("/:id/reponses", async (req, res) => {
+  const utilisateur = req.utilisateur;
   const id = identifiant(req.params.id);
   const data = objet(req.body);
   if (!Array.isArray(data.reponses) || data.reponses.length > 20) {
@@ -99,18 +190,49 @@ router.post("/:id/reponses", async (req, res) => {
   }
 
   const reponse = await transaction(async (client) => {
-    const ligne = await chercherSondage(client, id);
+    const ligne = await chercherSondage(client, id, true);
     if (!ligne) {
       throw new HttpError(404, "Sondage introuvable.");
     }
     const sondage = new Sondage(
       ligne.id, ligne.nom, ligne.date_ouverture, ligne.date_cloture,
-      ligne.url ?? "", ligne.createur, ligne.est_anonyme,
+      ligne.url ?? "", ligne.createur, ligne.est_anonyme, ligne.duree_minutes,
     );
     const nom = sondage.est_anonyme ? null : texte(data.nom_repondant, "Le nom du répondant", 50);
     const date = new Date();
-    if (!sondage.reponseValide(new Reponse(0, nom, date, sondage))) {
+    const { rows: reponseExistante } = utilisateur
+      ? await client.query<{ id: number }>(
+        "SELECT id FROM reponses WHERE id_1 = $1 AND id_utilisateur = $2",
+        [id, utilisateur.id],
+      )
+      : { rows: [] };
+    const peutModifierApresQuota = reponseExistante.length > 0 && ligne.quota_reponses !== null;
+    if (
+      !sondage.reponseValide(new Reponse(0, nom, date, sondage))
+      && !peutModifierApresQuota
+    ) {
       throw new HttpError(409, "Ce sondage n’est pas ouvert au vote.");
+    }
+    let totalReponses = 0;
+    if (ligne.quota_reponses !== null) {
+      const { rows } = await client.query<{ total: number; deja_vote: boolean }>(`
+        SELECT
+          (SELECT COUNT(*)::integer FROM reponses WHERE id_1 = $1) AS total,
+          EXISTS (
+            SELECT 1 FROM reponses
+            WHERE id_1 = $1 AND id_utilisateur = $2
+          ) AS deja_vote
+      `,
+        [id, utilisateur?.id ?? null],
+      );
+      const comptage = rows[0];
+      if (!comptage) {
+        throw new Error("Impossible de compter les réponses du sondage.");
+      }
+      totalReponses = comptage.total;
+      if (totalReponses >= ligne.quota_reponses && !comptage.deja_vote) {
+        throw new HttpError(409, "Le quota de réponses de ce sondage est atteint.");
+      }
     }
 
     const questions = await lireQuestions(client, id);
@@ -128,7 +250,19 @@ router.post("/:id/reponses", async (req, res) => {
         throw new HttpError(400, "La proposition sélectionnée n’appartient pas à la question de ce sondage.");
       }
     }
-    return ajouterReponse(client, id, nom, date, choix);
+    const reponse = await ajouterReponse(
+      client, id, utilisateur?.id ?? null, nom, date, choix, peutModifierApresQuota,
+    );
+    if (!reponse) {
+      throw new HttpError(409, "Ce sondage n’est pas ouvert au vote.");
+    }
+    if (ligne.quota_reponses !== null && reponseExistante.length === 0 && totalReponses + 1 >= ligne.quota_reponses) {
+      await client.query(
+        "UPDATE sondages SET date_cloture = clock_timestamp() WHERE id = $1",
+        [id],
+      );
+    }
+    return reponse;
   });
 
   res.status(201).json(reponse);

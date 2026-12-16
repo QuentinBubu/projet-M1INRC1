@@ -87,26 +87,35 @@ Les chemins ci-dessous sont publics derrière Nginx. Pour joindre directement Ex
 | --- | --- |
 | `GET /api/health` | `200` et `{"status":"ok"}`. Vérifie que le processus HTTP répond. |
 | `GET /api/ready` | `200` si PostgreSQL répond, `503` sinon. |
+| `POST /api/auth/register` | `201`, crée un compte et ouvre une session. |
+| `POST /api/auth/login` | `200`, ouvre une session. |
+| `GET /api/auth/me` | `200`, utilisateur connecté ou `null`. |
+| `POST /api/auth/logout` | `200`, ferme la session. |
 | `GET /api/sondages` | `200`, liste des sondages, les plus récents d’abord. |
-| `POST /api/sondages` | `201`, sondage créé avec ses questions et les identifiants des propositions. |
+| `POST /api/sondages` | `201`, sondage créé avec ses dates, sa durée ou son quota, son statut et ses questions; connexion requise. |
 | `GET /api/sondages/:id` | `200`, détail du sondage avec ses questions et les propositions. |
+| `POST /api/sondages/:id/cloture` | `200`, ferme le sondage; réservé à son créateur connecté. |
 | `POST /api/sondages/:id/reponses` | `201`, identifiant de la réponse enregistrée. |
-| `GET /api/sondages/:id/resultats` | `200`, total de réponses, total de votes par question, nombre et pourcentage par proposition. |
+| `GET /api/sondages/:id/resultats` | `200`, dates, durée ou quota, statut, indicateurs, nombre et pourcentage de votes par proposition. |
 
-Exemple de création.
+L’inscription et la connexion utilisent `{"nom_utilisateur":"Alice","mot_de_passe":"au-moins-12-caracteres"}`. Le nom comporte 3 à 32 lettres ASCII, chiffres ou `_`; le mot de passe comporte 12 à 128 caractères. La session est un cookie `HttpOnly`, valable 30 jours; elle est envoyée automatiquement par le navigateur. Les votes restent publics. La création et la fermeture d’un sondage exigent une connexion; le nom du créateur vient du compte connecté et seul son compte peut fermer le sondage.
+
+Exemple de création (requête authentifiée).
 
 ```json
 {
   "nom": "Choix de la démo",
-  "createur": "Alice",
   "est_anonyme": true,
+  "duree_minutes": 1440,
   "questions": [
     { "question": "Quel outil présenter ?", "propositions": ["Docker", "GitHub Actions"] }
   ]
 }
 ```
 
-Le titre et le nom du créateur sont limités à 50 caractères. Un sondage contient de 1 à 20 questions obligatoires avec un choix unique parmi 2 à 10 propositions distinctes. Les nouveaux sondages ouvrent immédiatement et restent ouverts. Le champ `est_anonyme` vaut `true` par défaut. Pour voter, reprendre les identifiants renvoyés dans le détail du sondage. Pour un sondage nominatif, ajouter `"nom_repondant": "Alice"` au corps.
+Le titre est limité à 50 caractères. `duree_minutes` est un entier compris entre 1 et 525 600; les presets proposés par l’interface correspondent à 60, 240, 1 440, 2 880 et 10 080 minutes. Pour un sondage continu, envoyer `duree_minutes: null` et `quota_reponses: null` : il reste ouvert sans limite de durée et son créateur peut le fermer manuellement. Pour une clôture par quota, envoyer `duree_minutes: null` et un entier positif `quota_reponses`; le vote est fermé automatiquement à l’atteinte du quota, même en cas de votes simultanés. Choisir une durée ou un quota exclut l’autre. Le serveur fixe l’ouverture et calcule la clôture pour une durée. Un sondage contient de 1 à 20 questions obligatoires avec un choix unique parmi 2 à 10 propositions distinctes. Le champ `est_anonyme` vaut `true` par défaut. Les sondages terminés sont accessibles dans l’onglet « Terminés »; les votes y sont refusés avec `409`. Les visiteurs peuvent voter sans compte. Reprendre les identifiants renvoyés dans le détail du sondage. Pour un compte connecté, une seule réponse est conservée par sondage : voter à nouveau remplace automatiquement le vote précédent. Pour un sondage nominatif, ajouter `"nom_repondant": "Alice"` au corps.
+
+Les ajouts et les choix d’implémentation sont détaillés dans [fonctionnalites-ajoutees.md](./fonctionnalites-ajoutees.md).
 
 ```json
 {
@@ -114,7 +123,7 @@ Le titre et le nom du créateur sont limités à 50 caractères. Un sondage cont
 }
 ```
 
-Les résultats calculent les pourcentages par question à partir des votes exprimés pour cette question, avec une décimale et 0 % quand aucun vote n’a été exprimé. L’API renvoie `{"erreur":"…"}` et un code `400` pour des entrées invalides, `404` pour un sondage absent et `409` lorsque le sondage ne permet pas de voter.
+Les résultats calculent les pourcentages par question à partir des votes exprimés pour cette question, avec une décimale et 0 % quand aucun vote n’a été exprimé. Ils comprennent aussi les dates d’ouverture/clôture, la durée prévue, le statut, le nombre de questions et le total des votes. L’API renvoie `{"erreur":"…"}` et un code `400` pour des entrées invalides, `404` pour un sondage absent et `409` lorsque le sondage ne permet pas de voter.
 
 ## Sauvegarde et restauration sur la VM
 
@@ -144,6 +153,7 @@ Vérifier le nombre de sondages et de réponses dans `sondage_restore`. Pour bas
 
 ## Retour arrière
 
+- **GitHub Actions.** Ouvrir **Actions → Rollback Render → Run workflow**, sélectionner la branche `main` et entrer le tag `v1.0-<12 caractères du SHA>` d’une version saine. Le workflow vérifie les deux CI sur `main`, récupère les deux digests GHCR et demande leur redéploiement via les hooks Render existants. Chaque service Render doit utiliser l’image GHCR correspondante comme source. Une fois les deux services **Live**, vérifier l’image dans leur historique et consulter un sondage. En cas d’échec sur un service, consulter l’état des deux déploiements sur Render avant de relancer. [Exécuter un workflow manuel](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) · [Déployer une image précise sur Render](https://render.com/docs/deploy-hooks#deploying-from-an-image-registry)
 - **Git.** Si le dernier commit de `main` est un commit simple, `git revert HEAD && git push` crée et publie le correctif. Sur une branche protégée, pousser le revert sur une branche dédiée et ouvrir une PR. Pour un commit de fusion, utiliser le bouton **Revert** de la PR ou `git revert -m 1 <SHA-du-merge>`. Après les deux CI, le pipeline appelle les hooks Render.
 - **Render.** Dans l’historique de déploiement des deux services, sélectionner le dernier déploiement sain du même commit et choisir **Rollback**. Vérifier les deux services et leur parcours utilisateur. [Rollbacks Render](https://render.com/docs/rollbacks)
 - **VM et GHCR.** Renseigner dans `.env` le tag `IMAGE_TAG=v1.0-…` commun aux deux images de la dernière version saine. Relancer `docker compose -f docker-compose.prod.yml pull backend frontend` puis `docker compose -f docker-compose.prod.yml up -d --wait`. Vérifier `/api/ready`, les résultats d’un sondage et les images avec `docker compose -f docker-compose.prod.yml images`.
