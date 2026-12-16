@@ -33,12 +33,11 @@ jobs:
       - name: Build application
         run: npm run build
 
-      - name: Verify the Docker build on pull requests
-        if: github.event_name == 'pull_request'
+      - name: Verify the Docker build
         run: docker build -t m1inrc1-frontend:ci .
 
   publish:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build-and-test
     runs-on: ubuntu-latest
     permissions:
@@ -58,9 +57,7 @@ jobs:
           {
             echo 'tags<<EOF'
             echo "${image}:v1.0-${GITHUB_SHA:0:12}"
-            if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-              echo "${image}:latest"
-            fi
+            echo "${image}:latest"
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
