@@ -13,8 +13,14 @@ permissions:
 
 jobs:
   deploy:
+    # Exécute le job uniquement si :
+    # - le workflow CI déclencheur est en success
+    # - l'événement d'origine est un "push" (et non une PR ou un déclenchement externe)
+    # - le commit provient bien du dépôt courant (protection contre les forks)
     if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-latest
+
+    # Regroupe les exécutions par commit afin d'éviter des déploiements concurrents conflictuels
     concurrency:
       group: render-production
       queue: max
@@ -30,18 +36,23 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Récupère le SHA actuel de la tête de branche `main`
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+
+          # Ignore ce déploiement si de nouveaux commits ont déjà fait avancer `main`
           if [[ "$main_sha" != "$DEPLOY_SHA" ]]; then
             echo "main has advanced. Skip $DEPLOY_SHA."
             exit 0
           fi
 
+          # Check si les deux workflows CI ont bien réussi
           for workflow in ci-backend.yml ci-frontend.yml; do
             conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
               -f branch=main -f event=push -f head_sha="$DEPLOY_SHA" -F per_page=1 \
               --jq '.workflow_runs[0] | if .status == "completed" then .conclusion else "pending" end')
             echo "$workflow: $conclusion"
             if [[ "$conclusion" != "success" ]]; then
+              # Quitte proprement sans déployer si l'un des CI n'est pas terminé ou a échoué
               exit 0
             fi
           done
@@ -49,6 +60,7 @@ jobs:
           echo 'ready=true' >> "$GITHUB_OUTPUT"
 
       - name: Trigger Render after both CI runs pass
+      # Ne déclenche Render que si la porte de validation a validé les 2 CI
         if: steps.gate.outputs.ready == 'true'
         shell: bash
         env:
@@ -61,12 +73,14 @@ jobs:
           : "${RENDER_FRONTEND_DEPLOY_HOOK:?Missing frontend deploy hook}"
 
           for service in backend frontend; do
+            # Revérifie juste avant l'appel HTTP que main n'a pas reçu un commit plus récent
             main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
             if [[ "$main_sha" != "$DEPLOY_SHA" ]]; then
               echo "main has advanced. Skip $DEPLOY_SHA."
               exit 0
             fi
 
+            # Vérifie via l'API si ce service a déjà été déclenché pour ce commit
             context="Render / $service"
             sent=$(gh api --paginate "repos/$GITHUB_REPOSITORY/statuses/$DEPLOY_SHA" \
               --jq "map(select(.context == \"$context\" and .state == \"success\")) | length")
@@ -75,16 +89,21 @@ jobs:
               continue
             fi
 
+            # Résout dynamiquement le nom de la variable d'environnement du hook (front ou back)
             hook_var="RENDER_${service^^}_DEPLOY_HOOK"
-            # Keep the response body and curl diagnostics out of the workflow log.
+
+            # Envoie la requête POST au Deploy Hook Render sans exposer l'URL ou le corps de réponse dans les logs
             curl_exit=0
             http_status=$(curl -q -fs -X POST --max-time 30 --output /dev/null \
               -w "%{http_code}" -- "${!hook_var}" 2>/dev/null) || curl_exit=$?
+
+            # Echoue si curl échoue ou si Render ne retourne pas un code HTTP 2xx
             if (( curl_exit != 0 )) || [[ ! "$http_status" =~ ^2[0-9]{2}$ ]]; then
               echo "::error::Render deploy request failed for $service (HTTP ${http_status:-000}, curl exit $curl_exit)."
               exit 1
             fi
 
+            # Enregistre un statut "success" sur le commit pour tracer l'acceptation et bloquer les doublons
             gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$DEPLOY_SHA" \
               -f state=success -f context="$context" -f description="Render accepted the deploy request" > /dev/null
             echo "$service: Render accepted the deploy request after CI for $DEPLOY_SHA."
