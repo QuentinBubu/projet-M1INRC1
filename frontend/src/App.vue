@@ -32,6 +32,8 @@ interface Sondage extends ResumeSondage {
     propositions: Proposition[]
   }[]
   peut_cloturer?: boolean
+  mes_reponses?: { id_question: number; id_proposition: number }[]
+  nom_repondant?: string
 }
 
 interface Resultats {
@@ -69,7 +71,7 @@ const utilisateur = ref<Utilisateur | null>(null)
 const modeCompte = ref<'connexion' | 'inscription'>('connexion')
 const nomUtilisateur = ref('')
 const motDePasse = ref('')
-const apresConnexion = ref<'liste' | 'creation'>('liste')
+const apresConnexion = ref<'liste' | 'creation' | 'vote'>('liste')
 const filtreListe = ref<'en_cours' | 'termine'>('en_cours')
 const nom = ref('')
 const anonyme = ref(true)
@@ -194,7 +196,7 @@ function ouvrirCreation() {
   vue.value = 'creation'
 }
 
-function ouvrirCompte(destination: 'liste' | 'creation' = 'liste') {
+function ouvrirCompte(destination: 'liste' | 'creation' | 'vote' = 'liste') {
   erreur.value = ''
   confirmation.value = ''
   apresConnexion.value = destination
@@ -229,8 +231,10 @@ async function deconnecter() {
 
 function afficherSondage(item: Sondage) {
   sondage.value = item
-  choix.value = {}
-  repondant.value = ''
+  choix.value = Object.fromEntries(
+    (item.mes_reponses ?? []).map((vote) => [vote.id_question, vote.id_proposition]),
+  )
+  repondant.value = item.nom_repondant ?? ''
   resultats.value = null
   vue.value = 'vote'
 }
@@ -306,7 +310,9 @@ async function voter() {
     })
     choix.value = {}
     repondant.value = ''
-    confirmation.value = 'Votre vote a été enregistré.'
+    confirmation.value = utilisateur.value
+      ? 'Votre vote a été enregistré ou mis à jour.'
+      : 'Votre vote a été enregistré.'
     await chargerResultats()
   })
 }
@@ -557,7 +563,9 @@ onUnmounted(() => {
               Effacer mon choix
             </button>
           </fieldset>
-          <button class="button primary align-start" type="submit" :disabled="envoi">{{ envoi ? 'Envoi…' : 'Envoyer mon vote' }}</button>
+          <button class="button primary align-start" type="submit" :disabled="envoi">
+            {{ envoi ? 'Envoi…' : sondage.mes_reponses?.length ? 'Modifier mon vote' : 'Envoyer mon vote' }}
+          </button>
         </form>
         <p v-else class="panel">Ce sondage est indisponible pour le vote. Vous pouvez consulter ses résultats.</p>
       </template>

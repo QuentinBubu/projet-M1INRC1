@@ -109,10 +109,32 @@ router.get("/:id", async (req, res) => {
     "SELECT id_utilisateur FROM sondages WHERE id = $1",
     [id],
   );
+  let mes_reponses: { id_question: number; id_proposition: number }[] = [];
+  let nom_repondant = "";
+  if (req.utilisateur) {
+    const vote = await pool.query<{
+      nom_repondant: string | null;
+      id_question: number | null;
+      id_proposition: number | null;
+    }>(`
+      SELECT r.nom_repondant, v.id_question, v.id_proposition
+      FROM reponses r
+      LEFT JOIN valeurs_reponses v ON v.id_reponse = r.id
+      WHERE r.id_1 = $1 AND r.id_utilisateur = $2
+      ORDER BY v.id_question
+    `, [id, req.utilisateur.id]);
+    nom_repondant = vote.rows[0]?.nom_repondant ?? "";
+    mes_reponses = vote.rows
+      .filter((ligne): ligne is typeof ligne & { id_question: number; id_proposition: number } =>
+        ligne.id_question !== null && ligne.id_proposition !== null)
+      .map((ligne) => ({ id_question: ligne.id_question, id_proposition: ligne.id_proposition }));
+  }
   res.json({
     ...sondage,
     peut_cloturer: req.utilisateur !== undefined && rows[0]?.id_utilisateur === req.utilisateur.id,
     questions: await lireQuestions(pool, id),
+    mes_reponses,
+    nom_repondant,
   });
 });
 
@@ -151,6 +173,7 @@ router.post("/:id/cloture", exigerAuthentification, async (req, res) => {
 });
 
 router.post("/:id/reponses", async (req, res) => {
+  const utilisateur = req.utilisateur;
   const id = identifiant(req.params.id);
   const data = objet(req.body);
   if (!Array.isArray(data.reponses) || data.reponses.length > 20) {
@@ -177,21 +200,37 @@ router.post("/:id/reponses", async (req, res) => {
     );
     const nom = sondage.est_anonyme ? null : texte(data.nom_repondant, "Le nom du répondant", 50);
     const date = new Date();
-    if (!sondage.reponseValide(new Reponse(0, nom, date, sondage))) {
+    const { rows: reponseExistante } = utilisateur
+      ? await client.query<{ id: number }>(
+        "SELECT id FROM reponses WHERE id_1 = $1 AND id_utilisateur = $2",
+        [id, utilisateur.id],
+      )
+      : { rows: [] };
+    const peutModifierApresQuota = reponseExistante.length > 0 && ligne.quota_reponses !== null;
+    if (
+      !sondage.reponseValide(new Reponse(0, nom, date, sondage))
+      && !peutModifierApresQuota
+    ) {
       throw new HttpError(409, "Ce sondage n’est pas ouvert au vote.");
     }
     let totalReponses = 0;
     if (ligne.quota_reponses !== null) {
-      const { rows } = await client.query<{ total: number }>(
-        "SELECT COUNT(*)::integer AS total FROM reponses WHERE id_1 = $1",
-        [id],
+      const { rows } = await client.query<{ total: number; deja_vote: boolean }>(`
+        SELECT
+          (SELECT COUNT(*)::integer FROM reponses WHERE id_1 = $1) AS total,
+          EXISTS (
+            SELECT 1 FROM reponses
+            WHERE id_1 = $1 AND id_utilisateur = $2
+          ) AS deja_vote
+      `,
+        [id, utilisateur?.id ?? null],
       );
       const comptage = rows[0];
       if (!comptage) {
         throw new Error("Impossible de compter les réponses du sondage.");
       }
       totalReponses = comptage.total;
-      if (totalReponses >= ligne.quota_reponses) {
+      if (totalReponses >= ligne.quota_reponses && !comptage.deja_vote) {
         throw new HttpError(409, "Le quota de réponses de ce sondage est atteint.");
       }
     }
@@ -211,11 +250,13 @@ router.post("/:id/reponses", async (req, res) => {
         throw new HttpError(400, "La proposition sélectionnée n’appartient pas à la question de ce sondage.");
       }
     }
-    const reponse = await ajouterReponse(client, id, nom, date, choix);
+    const reponse = await ajouterReponse(
+      client, id, utilisateur?.id ?? null, nom, date, choix, peutModifierApresQuota,
+    );
     if (!reponse) {
       throw new HttpError(409, "Ce sondage n’est pas ouvert au vote.");
     }
-    if (ligne.quota_reponses !== null && totalReponses + 1 >= ligne.quota_reponses) {
+    if (ligne.quota_reponses !== null && reponseExistante.length === 0 && totalReponses + 1 >= ligne.quota_reponses) {
       await client.query(
         "UPDATE sondages SET date_cloture = clock_timestamp() WHERE id = $1",
         [id],

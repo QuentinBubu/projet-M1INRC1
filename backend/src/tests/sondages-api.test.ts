@@ -117,7 +117,11 @@ describe("API sondages avec PostgreSQL", { skip: !testUrl && "TEST_DATABASE_URL 
     assert.deepEqual((await liste.json()).map(({ id }: { id: number }) => id), [sondage.id]);
     const detail = await fetch(`${baseUrl}${chemin}`, { headers: { Cookie: cookieAlice } });
     assert.equal(detail.status, 200);
-    assert.deepEqual(await detail.json(), sondage);
+    assert.deepEqual(await detail.json(), {
+      ...sondage,
+      mes_reponses: [],
+      nom_repondant: "",
+    });
 
     const lireResultats = async () => {
       const response = await fetch(`${baseUrl}${chemin}/resultats`);
@@ -136,16 +140,16 @@ describe("API sondages avec PostgreSQL", { skip: !testUrl && "TEST_DATABASE_URL 
     assert.equal((await voter(jour.propositions[0].id)).status, 201);
     assert.equal((await voter(jour.propositions[1].id)).status, 201);
     const resultats = await lireResultats();
-    assert.equal(resultats.total_reponses, 2);
+    assert.equal(resultats.total_reponses, 1);
     assert.equal(resultats.date_ouverture, sondage.date_ouverture);
     assert.equal(resultats.date_cloture, sondage.date_cloture);
     assert.equal(resultats.duree_minutes, 60);
     assert.equal(resultats.statut, "en_cours");
     assert.equal(resultats.nombre_questions, 2);
-    assert.equal(resultats.total_votes, 4);
-    assert.deepEqual(resultats.questions.map(({ total_votes }: { total_votes: number }) => total_votes), [2, 2]);
-    assert.deepEqual(resultats.questions[0].propositions.map(({ pourcentage }: { pourcentage: number }) => pourcentage), [50, 50]);
-    assert.deepEqual(resultats.questions[1].propositions.map(({ votes }: { votes: number }) => votes), [2, 0]);
+    assert.equal(resultats.total_votes, 2);
+    assert.deepEqual(resultats.questions.map(({ total_votes }: { total_votes: number }) => total_votes), [1, 1]);
+    assert.deepEqual(resultats.questions[0].propositions.map(({ pourcentage }: { pourcentage: number }) => pourcentage), [0, 100]);
+    assert.deepEqual(resultats.questions[1].propositions.map(({ votes }: { votes: number }) => votes), [1, 0]);
   });
 
   it("termine un sondage à sa clôture et refuse les votes hors délai", async () => {
@@ -232,7 +236,7 @@ describe("API sondages avec PostgreSQL", { skip: !testUrl && "TEST_DATABASE_URL 
       voter(sondageQuota.id, sondageQuota.questions[0].id, propositionQuota),
       voter(sondageQuota.id, sondageQuota.questions[0].id, propositionQuota),
     ]);
-    assert.deepEqual(votes.map(({ status }) => status).sort(), [201, 409]);
+    assert.deepEqual(votes.map(({ status }) => status).sort(), [201, 201]);
 
     const resultats = await fetch(`${baseUrl}/sondages/${sondageQuota.id}/resultats`);
     const statistiques = await resultats.json();

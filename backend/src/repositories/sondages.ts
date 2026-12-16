@@ -131,19 +131,55 @@ export async function ajouterSondage(client: PoolClient, input: NouveauSondage) 
 }
 
 export async function ajouterReponse(
-  client: PoolClient, id: number, nom: string | null, date: Date, choix: Map<number, number>,
+  client: PoolClient,
+  id: number,
+  idUtilisateur: number | null,
+  nom: string | null,
+  date: Date,
+  choix: Map<number, number>,
+  autoriserModification: boolean,
 ) {
+  if (idUtilisateur === null) {
+    const { rows: [reponse] } = await client.query<{ id: number }>(`
+      INSERT INTO reponses (id_1, id_utilisateur, nom_repondant, date_)
+      SELECT $1, NULL, $2, $3::timestamptz AT TIME ZONE 'UTC'
+      FROM sondages
+      WHERE id = $1
+        AND date_ouverture <= clock_timestamp()
+        AND (date_cloture IS NULL OR date_cloture > clock_timestamp())
+      RETURNING id
+    `, [id, nom, date.toISOString()]);
+    if (!reponse) return undefined;
+    await client.query(`
+      INSERT INTO valeurs_reponses (id_reponse, id_question, id_proposition)
+      SELECT $1, id_question, id_proposition
+      FROM unnest($2::integer[], $3::integer[]) AS choix(id_question, id_proposition)
+    `, [reponse.id, [...choix.keys()], [...choix.values()]]);
+    return reponse;
+  }
+
   const { rows: [reponse] } = await client.query<{ id: number }>(`
-    INSERT INTO reponses (id_1, nom_repondant, date_)
-    SELECT $1, $2, $3::timestamptz AT TIME ZONE 'UTC'
+    INSERT INTO reponses (id_1, id_utilisateur, nom_repondant, date_)
+    SELECT $1, $2, $3, $4::timestamptz AT TIME ZONE 'UTC'
     FROM sondages
-    WHERE id = $1 AND date_ouverture <= clock_timestamp()
-      AND (date_cloture IS NULL OR date_cloture > clock_timestamp())
+    WHERE id = $1
+      AND (
+        $5::boolean
+        OR (
+          date_ouverture <= clock_timestamp()
+          AND (date_cloture IS NULL OR date_cloture > clock_timestamp())
+        )
+      )
+    ON CONFLICT (id_1, id_utilisateur) WHERE id_utilisateur IS NOT NULL
+    DO UPDATE SET
+      nom_repondant = EXCLUDED.nom_repondant,
+      date_ = EXCLUDED.date_
     RETURNING id
-  `, [id, nom, date.toISOString()]);
+  `, [id, idUtilisateur, nom, date.toISOString(), autoriserModification]);
   if (!reponse) {
     return undefined;
   }
+  await client.query("DELETE FROM valeurs_reponses WHERE id_reponse = $1", [reponse.id]);
   await client.query(`
     INSERT INTO valeurs_reponses (id_reponse, id_question, id_proposition)
     SELECT $1, id_question, id_proposition

@@ -47,9 +47,16 @@ CREATE TABLE IF NOT EXISTS reponses(
    nom_repondant VARCHAR(50),
    date_ TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
    id_1 INTEGER NOT NULL,
+   id_utilisateur INTEGER REFERENCES utilisateurs(id) ON DELETE CASCADE,
    PRIMARY KEY(id),
    FOREIGN KEY(id_1) REFERENCES sondages(id)
 );
+
+ALTER TABLE reponses ADD COLUMN IF NOT EXISTS id_utilisateur INTEGER REFERENCES utilisateurs(id) ON DELETE CASCADE;
+
+CREATE UNIQUE INDEX IF NOT EXISTS reponses_sondage_utilisateur_uidx
+   ON reponses(id_1, id_utilisateur)
+   WHERE id_utilisateur IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS questions(
    id SERIAL,
