@@ -10,6 +10,8 @@ permissions:
   contents: read
 
 jobs:
+
+  # Job 1 : Installation, tests avec PostgreSQL, compilation TypeScript et build Docker local
   build-and-test:
     name: Backend - build and test
     runs-on: ubuntu-latest
@@ -22,6 +24,8 @@ jobs:
           POSTGRES_PASSWORD: test
         ports:
           - 5432/tcp
+        
+        # Healthcheck garantissant que PostgreSQL accepte les connexions avant les tests
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U sondage -d sondage_test"
           --health-interval 5s
@@ -55,12 +59,14 @@ jobs:
       - name: Verify the Docker build
         run: docker build -t m1inrc1-backend:ci .
 
+  # Job 2 : Build et publication de l'image sur GHCR uniquement lors d'un push sur main après succès de la CI
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build-and-test
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # Autorise l'écriture des packages sur GitHub Container Registry (ghcr.io)
       packages: write
 
     steps:
@@ -68,6 +74,7 @@ jobs:
         with:
           persist-credentials: false
 
+      # Génère les tags d'image en minuscules (tag versionné lié au SHA + tag :latest)
       - name: Set image tags
         id: image
         shell: bash
