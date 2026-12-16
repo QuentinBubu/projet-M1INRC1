@@ -1,7 +1,9 @@
 import express, { type ErrorRequestHandler, type Express } from "express";
 import cors from "cors";
+import { HttpError } from "./errors.js";
+import authRoutes, { authentifier } from "./routes/auth.routes.js";
 import healthRoutes from "./routes/health.routes.js";
-import sondageRoutes, { HttpError } from "./routes/sondages.routes.js";
+import sondageRoutes from "./routes/sondages.routes.js";
 
 const handleError: ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) {
@@ -26,13 +28,15 @@ const handleError: ErrorRequestHandler = (error, _req, res, next) => {
 
 export function createApp(corsOrigin: string = "http://localhost:8080"): Express {
   const app = express();
-  app.use(cors({ origin: corsOrigin }));
+  app.use(cors({ origin: corsOrigin, credentials: true }));
   app.use(express.json());
 
   app.get("/health", (_req, res) => {
     res.status(200).json({ status: "ok" });
   });
   app.use(healthRoutes);
+  app.use(authentifier);
+  app.use("/auth", authRoutes);
   app.use("/sondages", sondageRoutes);
   app.use(handleError);
 
