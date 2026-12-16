@@ -15,7 +15,7 @@ Push ou PR vers dev/main
                     |
           Docker build sur les deux CI
                     |
-          Push sur dev/main -> GHCR : v1.0-<SHA sur 12 caractères>
+          Push sur main -> GHCR : v1.0-<SHA sur 12 caractères>
                     |                 + latest sur main
                     |
           workflow_run sur main -> les deux CI ont réussi pour ce SHA ?
@@ -28,7 +28,7 @@ Push ou PR vers dev/main
                                                         Render backend + frontend
 ```
 
-Les PR compilent aussi les images Docker. Les pushes sur `dev` et `main` publient les images `ghcr.io/quentinbubu/m1inrc1-backend` et `ghcr.io/quentinbubu/m1inrc1-frontend`. Après un push sur `main`, le CD vérifie les deux exécutions associées au SHA ainsi que la tête actuelle de `main`. Les statuts GitHub `Render / backend` et `Render / frontend` indiquent que les demandes ont été acceptées. L’état **Live** de chaque service se vérifie dans Render. [Événement workflow_run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
+Sur les pushes et les PR vers `dev` ou `main`, la CI lance les tests backend, compile les deux services et vérifie que leurs images Docker se construisent. Seuls les pushes sur `main` publient les images `ghcr.io/quentinbubu/m1inrc1-backend` et `ghcr.io/quentinbubu/m1inrc1-frontend`. Après un push sur `main`, le CD vérifie les deux exécutions associées au SHA ainsi que la tête actuelle de `main`. Les statuts GitHub `Render / backend` et `Render / frontend` indiquent que les demandes ont été acceptées. L’état **Live** de chaque service se vérifie dans Render. [Événement workflow_run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
 
 Travail d’équipe recommandé pour le projet. Branche de fonctionnalité → PR vers `dev` → PR de `dev` vers `main`. Les contrôles à rendre obligatoires dans les règles GitHub sont `Backend - build and test` et `Frontend - build`. En cas de redéploiement du même SHA, les statuts Render permettent d’éviter les doublons et de reprendre le second appel si le premier a déjà été accepté.
 
