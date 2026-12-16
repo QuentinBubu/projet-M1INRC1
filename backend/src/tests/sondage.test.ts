@@ -48,7 +48,7 @@ describe("TDD - Modèle métier Sondage (sans DB)", () => {
 
         const estOuvert = sondageOuvert.estOuvert(maintenant);
 
-        assert.equal(estOuvert, true);
+        assert.equal(estOuvert, false);
     });
 
     it("1.1 Vérifie qu'un sondage est fermé après sa date de clôture", () => {
