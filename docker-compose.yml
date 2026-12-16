@@ -1,67 +1,53 @@
 services:
   db:
-    image: postgres:latest
-    container_name: m1inrc1-db-dev
+    image: postgres:16-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-sondage_db}
-      POSTGRES_USER: ${POSTGRES_USER:-sondage_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sondage_pass}
-      PGDATA: /var/lib/postgresql/data
+      POSTGRES_DB: ${DB_NAME:-sondage_db}
+      POSTGRES_USER: ${DB_USER:-sondage_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-sondage_pass}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
-      - pgdata_dev:/var/lib/postgresql
-      - ./backend/sql/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - pgdata_dev16:/var/lib/postgresql/data
+      - ./backend/sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sondage_user} -d ${POSTGRES_DB:-sondage_db}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10
-    networks:
-      - app_net
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: m1inrc1-backend-dev
+    build: ./backend
     environment:
       NODE_ENV: development
-      PORT: ${BACKEND_PORT:-3000}
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-sondage_user}:${POSTGRES_PASSWORD:-sondage_pass}@db:5432/${POSTGRES_DB:-sondage_db}
+      PORT: 3000
+      PGHOST: db
+      PGPORT: 5432
+      PGDATABASE: ${DB_NAME:-sondage_db}
+      PGUSER: ${DB_USER:-sondage_user}
+      PGPASSWORD: ${DB_PASSWORD:-sondage_pass}
     ports:
-      - "${BACKEND_PORT:-3000}:3000"
+      - "127.0.0.1:${BACKEND_PORT:-3000}:3000"
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health || exit 1"]
-      interval: 10s
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
       timeout: 5s
-      retries: 5
-    networks:
-      - app_net
+      retries: 10
 
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile
       args:
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:3000}
-        VITE_WS_URL: ${VITE_WS_URL:-http://localhost:3000}
-    container_name: m1inrc1-frontend-dev
+        VITE_API_URL: ${VITE_API_URL:-/api}
     ports:
       - "${FRONTEND_PORT:-8080}:80"
     depends_on:
       backend:
         condition: service_healthy
-    networks:
-      - app_net
+        restart: true
 
 volumes:
-  pgdata_dev:
-
-networks:
-  app_net:
-    driver: bridge
+  pgdata_dev16:

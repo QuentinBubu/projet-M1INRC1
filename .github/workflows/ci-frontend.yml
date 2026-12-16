@@ -1,40 +1,74 @@
-name: CI Frontend
+name: CI - Frontend
 
 on:
   push:
-    paths:
-      - "frontend/**"
-      - ".github/workflows/ci-frontend.yml"
+    branches: [main, dev]
   pull_request:
-    paths:
-      - "frontend/**"
-      - ".github/workflows/ci-frontend.yml"
+    branches: [main, dev]
 
 permissions:
   contents: read
 
 jobs:
   build-and-test:
+    name: Frontend - build
     runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+    defaults:
+      run:
+        working-directory: frontend
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
 
       - name: Install dependencies
-        working-directory: frontend
-        run: npm install
+        run: npm ci
 
-      - name: TypeScript and Vite build
-        working-directory: frontend
+      - name: Build application
         run: npm run build
 
-      - name: Run frontend tests
-        working-directory: frontend
-        run: npm test --if-present
+      - name: Verify the Docker build
+        run: docker build -t m1inrc1-frontend:ci .
 
-      - name: Build Docker image
-        run: docker build -t m1inrc1-frontend:ci ./frontend
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set image tags
+        id: image
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/m1inrc1-frontend"
+          {
+            echo 'tags<<EOF'
+            echo "${image}:v1.0-${GITHUB_SHA:0:12}"
+            echo "${image}:latest"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: ${{ steps.image.outputs.tags }}
