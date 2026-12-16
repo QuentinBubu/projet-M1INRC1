@@ -19,7 +19,7 @@ jobs:
     # - le commit provient bien du dépôt courant (protection contre les forks)
     if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-latest
-    
+
     # Regroupe les exécutions par commit afin d'éviter des déploiements concurrents conflictuels
     concurrency:
       group: render-production
@@ -38,7 +38,7 @@ jobs:
 
           # Récupère le SHA actuel de la tête de branche `main`
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          
+
           # Ignore ce déploiement si de nouveaux commits ont déjà fait avancer `main`
           if [[ "$main_sha" != "$DEPLOY_SHA" ]]; then
             echo "main has advanced. Skip $DEPLOY_SHA."
@@ -69,6 +69,9 @@ jobs:
         run: |
           set -euo pipefail
 
+          : "${RENDER_BACKEND_DEPLOY_HOOK:?Missing backend deploy hook}"
+          : "${RENDER_FRONTEND_DEPLOY_HOOK:?Missing frontend deploy hook}"
+
           for service in backend frontend; do
             # Revérifie juste avant l'appel HTTP que main n'a pas reçu un commit plus récent
             main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
@@ -88,7 +91,7 @@ jobs:
 
             # Résout dynamiquement le nom de la variable d'environnement du hook (front ou back)
             hook_var="RENDER_${service^^}_DEPLOY_HOOK"
-            
+
             # Envoie la requête POST au Deploy Hook Render sans exposer l'URL ou le corps de réponse dans les logs
             curl_exit=0
             http_status=$(curl -q -fs -X POST --max-time 30 --output /dev/null \

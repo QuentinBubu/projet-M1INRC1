@@ -24,7 +24,7 @@ jobs:
           POSTGRES_PASSWORD: test
         ports:
           - 5432/tcp
-        
+
         # Healthcheck garantissant que PostgreSQL accepte les connexions avant les tests
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U sondage -d sondage_test"

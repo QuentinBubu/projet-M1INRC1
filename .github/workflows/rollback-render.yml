@@ -74,10 +74,10 @@ jobs:
           set -euo pipefail
 
           for service in backend frontend; do
-            
+
             # Met le nom en minuscules comme exigé par ghcr.io
             image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/m1inrc1-$service"
-            
+
             # Interroge le manifeste distant sans télécharger toute l'image
             digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$IMAGE_TAG")
 
@@ -101,6 +101,9 @@ jobs:
           RENDER_FRONTEND_DEPLOY_HOOK: ${{ secrets.RENDER_FRONTEND_DEPLOY_HOOK }}
         run: |
           set -euo pipefail
+
+          : "${RENDER_BACKEND_DEPLOY_HOOK:?Missing backend deploy hook}"
+          : "${RENDER_FRONTEND_DEPLOY_HOOK:?Missing frontend deploy hook}"
 
           for service in backend frontend; do
             image_var="${service^^}_IMAGE"
